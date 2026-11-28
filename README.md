@@ -490,7 +490,7 @@ to 208.115.249.134:8003 as 8zvjcYnANdc9vndpypYSGPk8EsGEb9jUY3Tajazfa1kX, speakin
   closed
 ```
 
-That is a mainnet validator, at the port where it takes transactions (which anyone may connect to), and the identity it proved is the one the cluster knows it by. The same handshake completes with Agave, Jito and the clients built on them; Firedancer's endpoints do not answer at all, which is not looked into yet.
+That is a mainnet validator, at the port where it takes transactions (which anyone may connect to), and the identity it proved is the one the cluster knows it by. The same handshake completes with Agave, Jito and the clients built on them, and with Firedancer, which first asks a client to begin again with a token, to see that it is where it says it is.
 
 Where a validator takes votes is in its gossip record, and the node now keeps it (`"votes"` in `/nodes.json`: 2,400 nodes name one). There the handshake completes just the same, with the other protocol name, and then the validator closes the connection with its own code for the reason:
 
@@ -510,7 +510,7 @@ The accepting side (`leansol quic --listen PORT`) has been run against the libra
 
 **What is said over it.** A vote is a BLS signature of a few bytes: the kind of vote, the slot, the block's id where one is meant, the cluster's shred version. Six kinds: that a block is its slot's, that a slot is final, that it is to be skipped, weaker second votes for a block or for skipping, and one for the chain's first block under these rules. Enough votes of a kind make a certificate: the signatures added up, with a bitmap of who signed by rank in the epoch's stake order, two ranks to the bit or, where a certificate may mix a vote with its weaker second, five ranks to the byte in threes. [`lib/Solana/Votes.lean`](lib/Solana/Votes.lean) is those twelve messages in 130 lines: their bytes, casting a vote, and checking a vote or a certificate against the epoch's validators. [`tests/votes.lean`](tests/votes.lean) prints votes and certificates for seven validators; Agave's own crates, in the same program outside the repository, print the same bytes and the same verdicts.
 
-**Limits.** Connections are not yet kept alive from this side, and loss is handled only during the handshake (datagrams are not sent again by design). Firedancer's endpoints do not answer. Votes are not yet collected, and none is cast: the rules for that are the next piece, see [Limits and roadmap](#limits-and-roadmap).
+**Limits.** Connections are not yet kept alive from this side, and loss is handled only during the handshake (datagrams are not sent again by design). Votes are not yet collected, and none is cast: the rules for that are the next piece, see [Limits and roadmap](#limits-and-roadmap).
 
 ## Run on-chain programs
 

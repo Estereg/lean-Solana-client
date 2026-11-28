@@ -28,4 +28,6 @@ the client closes: true, closed by the other side, code 0:
 a server that speaks something else: the client offers no cipher, group or protocol spoken here; 50 bytes (49b024d34e797829)
 a datagram that opens nothing: false
 the first datagram lost and sent again: 1201 bytes (2c333031fdc8df85); then the handshake completes: true
+asked to begin again with a token: 1201 bytes (3f72fbe03e7e03e0), addressed to the new id: true; with a wrong tag: nothing, 0 bytes of token kept
+and the handshake completes from there: true
 the server's answer lost and sent again: 1200 bytes (e41a5e0a2c441de4); then the handshake completes: true

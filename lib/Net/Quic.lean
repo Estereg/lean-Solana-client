@@ -80,11 +80,12 @@ def be32 (b : ByteArray) (v : UInt64) : ByteArray :=
   (((b.push (v >>> 24).toUInt8).push (v >>> 16).toUInt8).push (v >>> 8).toUInt8).push v.toUInt8
 
 /-- The header of a packet of the initial (0) or handshake (1) level: the form, version 1, both
-connection ids, the length of what follows, and the packet's number in four bytes. -/
-def longHeader (level : Nat) (to from_ : ByteArray) (number : UInt64) (payload : Nat) : ByteArray :=
+connection ids, (initial) a token the server may have asked to see again, the length of what follows,
+and the packet's number in four bytes. -/
+def longHeader (level : Nat) (to from_ token : ByteArray) (number : UInt64) (payload : Nat) : ByteArray :=
   let b := be32 (ByteArray.empty.push (if level == 0 then 0xc3 else 0xe3)) 1
   let ids := ((b.push to.size.toUInt8) ++ to).push from_.size.toUInt8 ++ from_
-  be32 (putVar (if level == 0 then ids.push 0 else ids) (payload + 20).toUInt64) number
+  be32 (putVar (if level == 0 then putVar ids token.size.toUInt64 ++ token else ids) (payload + 20).toUInt64) number
 
 /-- The header of an application packet: the form, which generation of keys seals it (`turn`), the id, the number. -/
 def shortHeader (to : ByteArray) (number : UInt64) (turn : Bool) : ByteArray :=
@@ -299,6 +300,8 @@ structure Conn where
   /-- the sequence number of the id the other side is addressed by, and those of its ids to give up -/
   theirNumber : UInt64
   retire : Array UInt64
+  /-- (client) what a server that first wants the client's address proven sent to be shown again -/
+  token : ByteArray
   deriving Inhabited
 
 def Conn.close (c : Conn) (why : String) : Conn :=
@@ -309,7 +312,7 @@ def Conn.packet (c : Conn) (level : Nat) (frames : ByteArray) : Conn × ByteArra
   let s := c.spaces[level]!
   -- (enough bytes after the number for the header's mask to be drawn from)
   let payload := if frames.size < 4 then Fast.pushZeros frames (4 - frames.size) else frames
-  let header := if level == 2 then shortHeader c.theirs s.next c.turn else longHeader level c.theirs c.ours s.next payload.size
+  let header := if level == 2 then shortHeader c.theirs s.next c.turn else longHeader level c.theirs c.ours c.token s.next payload.size
   ({ c with spaces := c.spaces.set! level { s with next := s.next + 1 } }, protect s.send header s.next payload)
 
 /-- The handshake bytes of `level` from `from_` on, as a frame. -/
@@ -320,8 +323,8 @@ def cryptoFrame (bytes : ByteArray) (from_ : Nat) : ByteArray :=
 first packets of a connection must be. -/
 def Conn.opening (c : Conn) : Conn × ByteArray :=
   let hello := cryptoFrame c.spaces[0]!.outbound 0
-  let header := longHeader 0 c.theirs c.ours 0 0
-  let (d, packet) := c.packet 0 (Fast.pushZeros hello (1200 - header.size - 16 - hello.size))
+  let header := longHeader 0 c.theirs c.ours c.token 0 0
+  let (d, packet) := c.packet 0 (Fast.pushZeros hello (if header.size + 16 + hello.size < 1200 then 1200 - header.size - 16 - hello.size else 0))
   ({ d with spaces := d.spaces.set! 0 { d.spaces[0]! with gone := d.spaces[0]!.outbound.size } }, packet)
 
 /-- A client's end of a new connection, and its first datagram. `random` and `secret` are 32 fresh
@@ -331,7 +334,7 @@ def connect (random secret ownId theirId seed identity : ByteArray) (name protoc
   let (tls, hello) := Tls.hello random secret name protocol (parameters ownId ByteArray.empty)
   let first := { newSpace with send := initialKeys theirId false, recv := initialKeys theirId true, outbound := hello }
   let c : Conn := ⟨false, #[first, newSpace, newSpace], theirId, ownId, tls, seed, identity, false, false, false, false, "", Array.emptyWithCapacity 8, ByteArray.empty,
-    0, false, false, false, Array.emptyWithCapacity 2, noKeys, 0, Array.emptyWithCapacity 2⟩
+    0, false, false, false, Array.emptyWithCapacity 2, noKeys, 0, Array.emptyWithCapacity 2, ByteArray.empty⟩
   c.opening
 
 /-- A server's end of a connection a client is opening with the datagram `d`, which is then to be
@@ -344,7 +347,7 @@ def accept (d random secret ownId seed identity : ByteArray) (protocol : String)
     let space := { newSpace with send := initialKeys first true, recv := initialKeys first false }
     some ⟨true, #[space, newSpace, newSpace], ByteArray.empty, ownId, Tls.session true random secret protocol (parameters ownId first),
       seed, identity, false, false, false, false, "", Array.emptyWithCapacity 8, ByteArray.empty,
-      0, false, false, false, Array.emptyWithCapacity 2, noKeys, 0, Array.emptyWithCapacity 2⟩
+      0, false, false, false, Array.emptyWithCapacity 2, noKeys, 0, Array.emptyWithCapacity 2, ByteArray.empty⟩
 
 /-- Takes the frames of a packet that arrived at `level`. -/
 def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run do
@@ -507,7 +510,7 @@ def Conn.flush (c0 : Conn) (all : Bool) : Conn × Array ByteArray := Id.run do
       if frames.size == 0 then
         frames := frames.push 1
       if level == 0 then
-        let used := (longHeader 0 c.theirs c.ours 0 1200).size + frames.size + 16 + out.size
+        let used := (longHeader 0 c.theirs c.ours c.token 0 1200).size + frames.size + 16 + out.size
         frames := Fast.pushZeros frames (if used < 1200 then 1200 - used else 0)
       c := { c with spaces := c.spaces.set! level { s with owed := false, gone := s.outbound.size } }
       let (d, packet) := c.packet level frames
@@ -526,6 +529,22 @@ def Conn.renew (c : Conn) : Conn :=
 def Conn.receive (c0 : Conn) (d : ByteArray) : Conn × Array ByteArray := Id.run do
   let mut c := c0
   let mut o := 0
+  -- A server may answer a client's first packet by asking it to begin again with a token, to see that
+  -- the client is where it says it is: a packet with the server's new id, the token, and a tag over
+  -- both and the id the client first used, under a key everyone knows. The hello goes out again,
+  -- addressed to the new id (from which the first keys are now derived), with the token.
+  if !c.server && c.tls.stage == 0 && c.token.size == 0 && d.size > 39 && d[0]! &&& 0xf0 == 0xf0 then
+    let idAt := 7 + d[5]!.toNat
+    let tokenAt := idAt + (if idAt <= d.size then d[idAt - 1]!.toNat else 0)
+    if tokenAt + 16 < d.size then
+      let key := Aes.roundKeys (Hex.decode "be0c690b9f66575a1d766b54e368c84e")
+      let vouched := (ByteArray.empty.push c.theirs.size.toUInt8) ++ c.theirs ++ d.extract 0 (d.size - 16)
+      if Aes.tag key (Hex.decode "461599d35d632bf2239825bb") vouched ByteArray.empty == d.extract (d.size - 16) d.size then
+        let id := d.extract idAt tokenAt
+        let first := { c.spaces[0]! with send := initialKeys id false, recv := initialKeys id true, gone := 0 }
+        let (again, packet) := ({ c with theirs := id, token := d.extract tokenAt (d.size - 16), spaces := c.spaces.set! 0 first }).opening
+        return (again, #[packet])
+    return (c, Array.emptyWithCapacity 0)
   for _ in [0:8] do
     if o < d.size && !c.closed then
       let keys := #[c.spaces[0]!.recv, c.spaces[1]!.recv, c.spaces[2]!.recv, c.following]

@@ -134,6 +134,20 @@ def main : IO Unit := do
     let (c7, m7) := deliver lost m6
     let (s12, _) := deliver s11 m7
     IO.println s!"the first datagram lost and sent again:{sizes again}; then the handshake completes: {c7.tls.stage == 2 && s12.established}"
+    -- a server that first wants the client's address proven: it answers with its new id and a token, and a tag over them
+    let newId := (key "id4").extract 0 8
+    let ask := (((ByteArray.empty.push 0xf0) ++ h "00000001").push 8 ++ (key "id1").extract 0 8).push 8 ++ newId ++ "a token".toUTF8
+    let tag := Aes.tag (Aes.roundKeys (h "be0c690b9f66575a1d766b54e368c84e")) (h "461599d35d632bf2239825bb") ((ByteArray.empty.push 8) ++ (key "id2").extract 0 8 ++ ask) ByteArray.empty
+    let (c9, second) := deliver c0 #[ask ++ tag]
+    let (c10, ignored) := deliver c0 #[ask ++ tag.set! 3 0]
+    IO.println s!"asked to begin again with a token:{sizes second}, addressed to the new id: {c9.theirs == newId}; with a wrong tag:{sizes ignored}, {c10.token.size} bytes of token kept"
+    match Quic.accept second[0]! (key "r3") (key "r4") ((key "id3").extract 0 8) serverSeed server "alpenglow-v1" with
+    | none => IO.println "the server does not take the second beginning"
+    | some later =>
+      let (s15, m9) := deliver later second
+      let (c11, m10) := deliver c9 m9
+      let (s16, _) := deliver s15 m10
+      IO.println s!"and the handshake completes from there: {c11.tls.stage == 2 && s16.established}"
     let (s13, again2) := s1.again
     let (c8, m8) := deliver c0 again2
     let (s14, _) := deliver s13 m8

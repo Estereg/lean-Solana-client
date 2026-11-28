@@ -138,6 +138,8 @@ def main : IO Unit := do
   let started ← Sys.nowMs
   let mut last := started
   let mut said := 0
+  let mut heard := 0
+  let mut first := ByteArray.empty
   repeat
     let now ← Sys.nowMs
     if now - started > 5000 || c.closed || (c.established && now - started > 1500) then
@@ -145,6 +147,8 @@ def main : IO Unit := do
     let got ← Sys.recvFrom sock 2048
     let mut out : Array ByteArray := Array.emptyWithCapacity 0
     if got.data.size != 0 then
+      heard := heard + 1
+      first := if first.size == 0 then got.data else first
       let (after, answers) := c.receive got.data
       c := after
       out := answers
@@ -168,7 +172,7 @@ def main : IO Unit := do
   if c.closed then
     IO.println s!"  {c.error}"
   else if !c.established then
-    IO.println s!"  no connection after 5 seconds (reached stage {c.tls.stage})"
+    IO.println s!"  no connection after 5 seconds: {heard} datagrams came back{if first.size == 0 then "" else s!", the first of {first.size} bytes beginning {Hex.encode (first.extract 0 (if first.size < 24 then first.size else 24))}"}"
   else
     let (_, bye) := c.goodbye
     let _ ← Sys.sendTo sock ip port bye
