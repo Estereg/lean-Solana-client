@@ -739,12 +739,12 @@ static Lin arith(Expr *e, int op, Lin a, Lin b) {
 
 static bool run_op(Expr *e, Lin *out) {
   int op = (int)e->num;
-  Lin v[3] = {lconst(0), lconst(0), lconst(0)};
+  Lin v[5] = {lconst(0), lconst(0), lconst(0), lconst(0), lconst(0)};
   int at[8];
   for (int i = 0; i < e->nargs; i++) {
     Lin x;
     if (!run(e->args[i], &x)) return false;
-    if (i < 3) v[i] = x;
+    if (i < 5) v[i] = x;
     if (i < 8) at[i] = atom_of(x);
   }
   Type *t = ty_strip(e->type), *t0 = e->nargs ? ty_strip(e->args[0]->type) : t;
@@ -805,6 +805,16 @@ static bool run_op(Expr *e, Lin *out) {
         fact_le(size, r, 0);
         return true;
       }
+    } else if (f == intern("Rt.baCopySlice") && e->nargs == 5) {
+      // v[4] bytes of the first array from v[1], put over the third's from v[3]: where all of them are
+      // there to copy, the result is as long as the third, or ends where the copy does if that is later
+      Lin end;
+      s0 = size_of(at[2]);
+      if (!ladd(&end, &v[3], 1, &v[4], 1) || !prove_le(v[3], s0, 0)) return true;
+      if (!ladd(&r, &v[1], 1, &v[4], 1) || !prove_le(r, size_of(at[0]), 0)) return true;
+      if (prove_le(end, s0, 0)) r = s0;
+      else if (prove_le(s0, end, 0)) r = end;
+      else return true;
     } else return true;
     fact_le(size, r, 0), fact_le(r, size, 0);
     return true;

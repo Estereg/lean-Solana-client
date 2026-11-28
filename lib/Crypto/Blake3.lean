@@ -458,7 +458,7 @@ def rootNodeBy (b : ByteArray) (wide : Bool) : Node := Id.run do
   let chunks := if b.size == 0 then 1 else (b.size + 1023) / 1024
   -- values of finished subtrees, largest first: one for each set bit of the number of chunks done
   let mut stack : Array (Array UInt32) := Array.emptyWithCapacity 54
-  let mut f := if wide && chunks > 2 then Wide.template else ByteArray.empty
+  let mut f := Wide.template
   let mut i := 0
   while i < chunks - 1 do
     -- every chunk but the last is whole; two or more of them are done together
