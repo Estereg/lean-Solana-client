@@ -851,7 +851,8 @@ flowchart LR
     B --> C["elaborator<br/>(type checker)"]
     C --> D["inlining +<br/>constant folding"]
     D --> E["ownership analysis<br/>(last-use moves)"]
-    E --> F["x86-64 encoder"]
+    E --> P["prover<br/>(checks that cannot fire)"]
+    P --> F["x86-64 encoder"]
     F --> G["ELF writer"]
     G --> H["static executable"]
 ```
@@ -995,11 +996,28 @@ The node table lives in the gossip tile. Other processes read it through a share
 
 Not supported: type classes, polymorphic or higher-order functions, lambdas, dependent types, tactics, `List`, exceptions, and most of the standard library. Declarations `leanc` has no use for (`theorem`, `instance`, `deriving`) are parsed and skipped, so files can carry proofs and instances for the official toolchain.
 
+**Checks, and the proof that they cannot fire.** Compiled code guards every array access, every operation on `Nat` that could leave 64 bits, and the end of every `match`. [`leanc/prove.c`](leanc/prove.c) removes the guards it can prove are never needed, so that what is left out is left out on a proof and not on a hope. It walks each function the way it runs and keeps what is known on the path it is on as linear inequalities between values: an index was compared with a size, a loop counter is below its limit, an array that was only written to has kept its length. Loop invariants are found by trial (a counter only grows, an array does not shrink, a counter and an array's length keep their distance), and a guess the loop's body does not preserve is dropped. A check is proven when the facts together with its failure have no solution. With `--whole` the same is done between functions: what every caller passes, what a function returns, what every value of a structure keeps true of a field, each kept only if every call, every return and every place such a value is made upholds it.
+
+```console
+$ build/leanc -v --whole -I rt -I lib -I client -o build/leansol client/Main.lean
+leanc: array accesses proven never to fail: 1240 of 2677
+leanc: Nat operations proven never to fail: 2298 of 2980
+leanc: matches proven never to fail: 272 of 273
+```
+
+A proven check costs nothing at run time and is a statement about every run; one that is not proven stays in the program as before. Three options make that usable:
+
+- `--proven PREFIX` fails the build unless every check in the functions so named is proven. The build asks it of the rules for voting (`Voter.`): that code cannot stop on a bad index, an overflow or a missing case, and no instruction is spent making sure.
+- `--unproven PREFIX` lists the checks that are not proven, by file and line, which is how code gets from mostly proven to wholly.
+- `--keep-checks` emits the proven checks all the same, with a panic of their own, so that a wrong proof would show. Every test and 600 blocks of mainnet run that way with none firing.
+
+The client is 65 KB smaller for it and a little faster (between nothing and 5% on 600 blocks of replay: the checks were cheap, well-predicted branches). What the prover does not cover: the raw loads and stores under the runtime (a few dozen lines of [`rt/Rt.lean`](rt/Rt.lean), trusted), running out of memory or stack, and `panic!` written on purpose.
+
 **Where `leanc` deliberately differs from Lean:**
 
 - **`Nat` is a 64-bit machine word.** Lean's `Nat` is unbounded. `leanc` never silently wraps it: addition, multiplication and shifts that would overflow *trap*, and subtraction truncates at zero as in Lean. So if a program runs without a "Nat overflow" panic, its `Nat` results are the ones Lean would compute.
 - **No tail calls.** Recursion uses the machine stack and is not turned into a loop, so long-running loops should be `while`/`for`/`repeat`.
-- **Panics abort.** `a[i]!` out of bounds stops the process with a message and line number. (Official Lean logs and continues with a default value.)
+- **Panics abort.** `a[i]!` out of bounds stops the process with a message and line number. (Official Lean logs and continues with a default value.) Where `leanc` proves the index in range there is no check to fail.
 - **`leanc` does not check proofs.** It is a compiler, not a kernel. Whether a file is valid Lean is for the official toolchain to say; this repo keeps that check one command away.
 
 ## Checked against the real Lean
@@ -1067,8 +1085,9 @@ Measured on one machine (Xeon Gold 5515+), single core unless noted. They are he
 
 | | |
 |---|---|
-| `leanc` source | about 6,400 lines of C |
-| `leanc` binary | 166 KB, static, zero undefined symbols |
+| `leanc` source | about 7,700 lines of C, 1,270 of them the prover |
+| `leanc` binary | 231 KB, static, zero undefined symbols |
+| Runtime checks proven away | 1,240 of 2,677 array accesses, 2,298 of 2,980 `Nat` operations, 272 of 273 matches (the client, `--whole`) |
 | Lean in this repo | 22,930 lines: runtime 814, libraries 16,830, client 5,290 |
 | Compiling the whole client | **about 0.1 s** |
 | `leansol` binary | **1.2 MB**, static |
@@ -1101,6 +1120,7 @@ leanc/            the compiler's source (C, freestanding)
   lex.c parse.c     Lean's grammar, including the column-sensitive parts
   elab.c            type checker; inlining and constant folding
   live.c            ownership analysis: which uses can move instead of copy
+  prove.c           which runtime checks can never fire, within functions and across them
   gen.c             x86-64 encoder (with AVX-512 and SHA), registers, reference counting, ELF writer
 rt/Rt.lean        the runtime, in Lean: allocator, arrays, strings, panics
 lib/

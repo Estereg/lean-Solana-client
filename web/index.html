@@ -465,6 +465,7 @@ account   vaultB   data 5a60e8a6…   <i>(changed)</i></pre>
                 <li><b>Speaking to validators</b>TLS 1.3 and QUIC in 1,100 lines of Lean: the connection validators vote over, opened with mainnet's own and each side's identity proven. The first piece of voting.</li>
                 <li><b>Vote accounts and the new memory model</b>The vote program as mainnet runs it, BLS proofs of possession included, and accounts mapped into a program's memory the way validators now do. 116 transactions, line for line the same as Agave's.</li>
                 <li><b>Confidential transfers</b>The proof program behind encrypted token balances, all twelve kinds of proof up to Bulletproofs, in 360 lines. Line for line the same as Agave's on 65 transactions.</li>
+                <li><b>Checks proven away</b>The compiler proves which array accesses, overflows and missing cases can never happen and emits no check for them: 3,800 of the client's 5,900, and every one in the rules for voting.</li>
                 <li><b>Votes, and when to cast them</b>The validators' votes and certificates byte for byte as Agave makes them, and Alpenglow's rules for voting as a value of 350 lines: events in, votes out, with a record that survives a restart.</li>
               </ul>
             </div>

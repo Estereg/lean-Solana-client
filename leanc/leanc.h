@@ -383,6 +383,7 @@ struct Expr {
   Expr *block;      // E_RETURN target
   int label;        // codegen scratch
   int depth;        // codegen scratch (scope depth)
+  int safe;         // a runtime check: 1 if it was proven never to fire (prove.c), 2 if not
 };
 
 struct Func {
@@ -400,6 +401,7 @@ struct Func {
   Var **vars;
   int nvars;
   int label;      // code label
+  struct Contract *contract; // what holds between it and its callers (prove.c)
   Func *next;
 };
 
@@ -434,6 +436,14 @@ void live_func(Expr *body, Var **vars, int nvars);
 bool expr_is_path(Expr *e);
 void op_modes(Expr *e, char *modes);
 bool operand_deferred(Expr *a, char mode);
+
+// -------------------------------------------------------------------- prover
+void prove_program(void); // marks the runtime checks that can never fire
+extern bool opt_keep_checks;       // emit proven checks all the same, to catch a wrong proof
+extern bool opt_whole;             // find what holds between functions too, over the whole program (slower)
+extern const char *opt_unproven;   // list the unproven checks of functions whose name starts so
+extern const char *opt_proven[16]; // fail if a function whose name starts so has an unproven check
+extern int nopt_proven, prove_total[5], prove_done[5], prove_missed;
 
 // ------------------------------------------------------------------- codegen
 void gen_program(Func *main_fn, Buf *out);

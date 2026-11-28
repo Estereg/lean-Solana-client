@@ -51,6 +51,12 @@ def among (blocks : Array Block) (b : Block) : Bool := Id.run do
 def first (slot : UInt64) : UInt64 := slot - slot % 4
 def last (slot : UInt64) : UInt64 := first slot + 3
 
+/-- A block that was executed, and the block it is built on. -/
+structure Held where
+  block : Block
+  parent : Block
+  deriving Inhabited
+
 /-- What is known of one slot, and what this validator has voted in it. -/
 structure Slot where
   slot : UInt64
@@ -67,11 +73,9 @@ structure Slot where
   finalCert : Bool
   /-- the blocks a block of this slot may be built on -/
   ready : Array Block
-  /-- the blocks of this slot executed here and found valid, the parent of each, and whether each
-  still waits to be voted on -/
-  held : Array Block
-  parents : Array Block
-  waits : Array Bool
+  /-- the blocks of this slot executed here and found valid, each followed by its parent; while the
+  slot is not voted in they wait to be voted on -/
+  held : Array Held
   deriving Inhabited
 
 def Slot.any (s : Slot) : Bool := s.voted.size != 0 || s.skipped
@@ -102,7 +106,13 @@ structure State where
 
 def blank (slot : UInt64) : Slot :=
   ⟨slot, ByteArray.empty, false, false, Array.emptyWithCapacity 1, Array.emptyWithCapacity 1, false, false,
-    Array.emptyWithCapacity 1, Array.emptyWithCapacity 1, Array.emptyWithCapacity 1, Array.emptyWithCapacity 1⟩
+    Array.emptyWithCapacity 1, Array.emptyWithCapacity 1⟩
+
+def Slot.holds (r : Slot) (b : Block) : Bool := Id.run do
+  for h in r.held do
+    if h.block.same b then
+      return true
+  return false
 
 def State.about (st : State) (slot : UInt64) : Slot := Id.run do
   for s in st.slots do
@@ -130,7 +140,7 @@ def State.does (st : State) (kind : UInt8) (slot : UInt64) (id : ByteArray) : St
 
 /-- Asks for a block a certificate names, unless it has been executed here. -/
 def State.wants (st : State) (b : Block) : State :=
-  if among (st.about b.slot).held b then st else st.does 21 b.slot b.id
+  if (st.about b.slot).holds b then st else st.does 21 b.slot b.id
 
 /-- That the slot is final, if the block voted for there is the one a certificate calls notarized,
 and no skip was cast in the slot. -/
@@ -149,18 +159,14 @@ def State.tryNotarize (st : State) (b parent : Block) : State × Bool := Id.run 
       return (st, false)
   else if parent.slot + 1 != b.slot || (st.about parent.slot).voted != parent.id then
     return (st, false)
-  let mut waits := r.waits
-  for k in [0:waits.size] do
-    waits := waits.set! k false
-  return (((st.put { r with voted := b.id, waits := waits }).does 1 b.slot b.id).tryFinal b, true)
+  return (((st.put { r with voted := b.id }).does 1 b.slot b.id).tryFinal b, true)
 
-/-- Tries again every block that waits to be voted on, in order of slot. -/
+/-- Tries again every block of a slot not yet voted in, in order of slot. -/
 def State.tryWaiting (st0 : State) : State := Id.run do
   let mut st := st0
   for r in st0.slots do
-    for k in [0:r.held.size] do
-      if (st.about r.slot).waits[k]! then
-        st := (st.tryNotarize r.held[k]! r.parents[k]!).1
+    for h in r.held do
+      st := (st.tryNotarize h.block h.parent).1
   return st
 
 /-- A block of `slot` may now be built on `parent`: blocks that waited for that are voted on, and the
@@ -179,7 +185,7 @@ def State.parentReady (st0 : State) (slot : UInt64) (parent : Block) (now : UInt
       running := true
   if !running then
     let mut timers := st.timers
-    for i in [0:(last slot - slot).toNat + 1] do
+    for i in [0:(4 - slot % 4).toNat] do
       timers := ((timers.push slot).push (slot + i.toUInt64)).push (now + 400 + (i.toUInt64 + 1) * st.slotTime)
     st := { st with timers := timers }
   return { st with highest := if slot > st.highest then slot else st.highest }
@@ -189,7 +195,7 @@ def State.tryRoot (st : State) : State := Id.run do
   let mut best : Block := ⟨st.root, ByteArray.empty⟩
   for b in st.final do
     let r := st.about b.slot
-    if b.slot > best.slot && r.any && among r.held b then
+    if b.slot > best.slot && r.any && r.holds b then
       best := b
   if best.slot == st.root then
     return st
@@ -214,9 +220,9 @@ def State.settle (st0 : State) (b : Block) (now : UInt64) : State := Id.run do
   let mut st := st0
   let r := st.about b.slot
   if among st.final b && first b.slot != 0 && st.highest < first b.slot then
-    for k in [0:r.held.size] do
-      if r.held[k]!.same b then
-        st := st.parentReady b.slot r.parents[k]! now
+    for h in r.held do
+      if h.block.same b then
+        st := st.parentReady b.slot h.parent now
   return st.tryRoot
 
 def State.finalized (st : State) (b : Block) (now : UInt64) : State :=
@@ -284,19 +290,10 @@ def State.block (st0 : State) (b parent : Block) (now : UInt64) : State := Id.ru
   if b.slot <= st.root then
     return st
   let r := st.about b.slot
-  if !(among r.held b) then
-    st := st.put { r with held := r.held.push b, parents := r.parents.push parent, waits := r.waits.push false }
+  if !(r.holds b) then
+    st := st.put { r with held := r.held.push ⟨b, parent⟩ }
   let (after, voted) := st.tryNotarize b parent
-  st := after
-  if voted then
-    st := st.tryWaiting
-  else if !(st.about b.slot).any then
-    let t := st.about b.slot
-    let mut waits := t.waits
-    for k in [0:t.held.size] do
-      if t.held[k]!.same b then
-        waits := waits.set! k true
-    st := st.put { t with waits := waits }
+  st := if voted then after.tryWaiting else after
   return st.settle b now
 
 /-- The time is `now`: slots whose deadline has passed without a vote are skipped, each with every
@@ -313,10 +310,9 @@ def State.tick (st0 : State) (now : UInt64) : State := Id.run do
   st := { st with timers := later }
   for slot in due do
     if slot > st.root && !(st.about slot).any then
-      let from_ := if first slot > st.root then first slot else st.root + 1
-      for i in [0:(last slot + 1 - from_).toNat] do
-        let r := st.about (from_ + i.toUInt64)
-        if !r.any then
+      for i in [0:4] do
+        let r := st.about (first slot + i.toUInt64)
+        if r.slot > st.root && !r.any then
           st := (st.put { r with skipped := true }).does 3 r.slot ByteArray.empty
   return st.tryRoot
 

@@ -19,7 +19,7 @@
 enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11 };
 enum { CC_O, CC_NO, CC_B, CC_AE, CC_E, CC_NE, CC_BE, CC_A };
 enum { ALU_ADD, ALU_OR, ALU_ADC, ALU_SBB, ALU_AND, ALU_SUB, ALU_XOR, ALU_CMP };
-enum { PANIC_BOUNDS = 1, PANIC_NAT_OVERFLOW, PANIC_MATCH, PANIC_OPTION, PANIC_SHIFT };
+enum { PANIC_BOUNDS = 1, PANIC_NAT_OVERFLOW, PANIC_MATCH, PANIC_OPTION, PANIC_SHIFT, PANIC_PROOF = 8 };
 
 #define IMMORTAL (1ull << 62)
 
@@ -297,6 +297,12 @@ static void panic_if(int cc, int kind, int line) {
   else jcc(cc, l);
 }
 
+// A check the prover showed can never fire is not emitted, unless asked for to catch a wrong proof.
+static void check_if(Expr *e, int cc, int kind) {
+  if (e->safe != 1) panic_if(cc, kind, e->line);
+  else if (opt_keep_checks) panic_if(cc, PANIC_PROOF, e->line);
+}
+
 // ------------------------------------------------------- reference counting
 static Type **drop_queue;
 static int ndrop, capdrop;
@@ -518,7 +524,7 @@ static void gen_arith(Expr *e) {
       alu_rr(alu, RAX, RCX);
     }
     if (op == OP_ADD) {
-      if (nat) panic_if(CC_B, PANIC_NAT_OVERFLOW, e->line);
+      if (nat) check_if(e, CC_B, PANIC_NAT_OVERFLOW);
       else truncate(RAX, bits);
     }
     return;
@@ -542,7 +548,7 @@ static void gen_arith(Expr *e) {
     gen_two(a, b);
     if (nat) {
       ins_rr(1, 0xF7, -1, 4, RCX); // mul rcx
-      panic_if(CC_B, PANIC_NAT_OVERFLOW, e->line);
+      check_if(e, CC_B, PANIC_NAT_OVERFLOW);
     } else {
       ins_rr(1, 0x0F, 0xAF, RAX, RCX); // imul rax, rcx
       truncate(RAX, bits);
@@ -596,14 +602,14 @@ static void gen_arith(Expr *e) {
             mov_ri(RAX, 0);
           } else { // only 0 <<< n stays representable
             test_rr(RAX, RAX);
-            panic_if(CC_NE, PANIC_NAT_OVERFLOW, e->line);
+            check_if(e, CC_NE, PANIC_NAT_OVERFLOW);
           }
         } else if (n) {
           if (op == OP_SHL) {
             mov_rr(RDX, RAX);
             shift_ri(1, 5, RDX, (int)(64 - n));
             test_rr(RDX, RDX);
-            panic_if(CC_NE, PANIC_NAT_OVERFLOW, e->line);
+            check_if(e, CC_NE, PANIC_NAT_OVERFLOW);
           }
           shift_ri(1, kind, RAX, (int)n);
         }
@@ -623,13 +629,13 @@ static void gen_arith(Expr *e) {
         cmov(CC_AE, RAX, RDX);
       } else {
         alu_ri(ALU_CMP, RCX, 64);
-        panic_if(CC_AE, PANIC_NAT_OVERFLOW, e->line);
+        check_if(e, CC_AE, PANIC_NAT_OVERFLOW);
         mov_rr(RDX, RAX);
         shift_cl(1, 4, RAX);
         mov_rr(RSI, RAX);
         shift_cl(1, 5, RSI);
         alu_rr(ALU_CMP, RSI, RDX);
-        panic_if(CC_NE, PANIC_NAT_OVERFLOW, e->line);
+        check_if(e, CC_NE, PANIC_NAT_OVERFLOW);
       }
     } else {
       if (bits < 32) alu_ri(ALU_AND, RCX, bits - 1);
@@ -1019,8 +1025,8 @@ static void gen_op(Expr *e) {
     return;
   case OP_ARR_GET: case OP_BA_GET: {
     bool temp = gen_borrow_with_index(e->args[0], e->args[1]);
-    alu_rm(ALU_CMP, RAX, RCX, 8);
-    panic_if(CC_AE, PANIC_BOUNDS, e->line);
+    if (e->safe != 1 || opt_keep_checks) alu_rm(ALU_CMP, RAX, RCX, 8);
+    check_if(e, CC_AE, PANIC_BOUNDS);
     if (op == OP_BA_GET) {
       ins_idx(0, 0x0F, 0xB6, RAX, RCX, RAX, 0, 24);
     } else {
@@ -1039,7 +1045,7 @@ static void gen_op(Expr *e) {
   case OP_OPT_GET: {
     bool temp = gen_borrow_with_index(e->args[0], NULL);
     cmp_mem_imm8(RCX, 8, 0);
-    panic_if(CC_E, PANIC_OPTION, e->line);
+    check_if(e, CC_E, PANIC_OPTION);
     mov_rm(RAX, RCX, 16);
     if (ty_is_ptr(t)) inc_mem(RAX);
     if (temp) release(RCX, e->args[0]->type, true);
@@ -1060,7 +1066,7 @@ static void gen_op(Expr *e) {
     patch8(fast);
     mov_rm(RDX, RSP, 8);
     alu_rm(ALU_CMP, RDX, RAX, 8);
-    panic_if(CC_AE, PANIC_BOUNDS, e->line);
+    check_if(e, CC_AE, PANIC_BOUNDS);
     mov_rm(RCX, RSP, 16);
     if (ba) {
       ins_idx(0, 0x88, -1, RCX, RAX, RDX, 0, 24);
@@ -1184,9 +1190,9 @@ static void gen_op(Expr *e) {
     mov_rm(RDX, RSP, 8);
     mov_rm(RSI, RAX, 8);
     alu_ri(ALU_SUB, RSI, w);
-    panic_if(CC_B, PANIC_BOUNDS, e->line);
+    check_if(e, CC_B, PANIC_BOUNDS);
     alu_rr(ALU_CMP, RDX, RSI);
-    panic_if(CC_A, PANIC_BOUNDS, e->line);
+    check_if(e, CC_A, PANIC_BOUNDS);
     mov_rm(RCX, RSP, 16);
     if (w == 2) b1(0x66);
     ins_idx(w == 8, 0x89, -1, RCX, RAX, RDX, 0, 24);
@@ -1256,7 +1262,7 @@ static void gen_op(Expr *e) {
     if (scalar) pop_r(RCX);
     mov_rm(RDX, RAX, 8);
     alu_ri(ALU_CMP, RDX, (i64)(64 * (top + 1)));
-    panic_if(CC_B, PANIC_BOUNDS, e->line);
+    check_if(e, CC_B, PANIC_BOUNDS);
 #define EVEX(mm, p1, opc, modrm, s) (b1(0x62), b1(0xF0 | (mm)), b1(p1), b1(0x48), b1(opc), b1(modrm), buf_u32(&code, (u32)(24 + 64 * (s))))
 #define VLOAD0(s) EVEX(1, 0xFE, 0x6F, 0x80, s) /* vmovdqu64 zmm0, [slot] */
 #define VLOAD1(s) EVEX(1, 0xFE, 0x6F, 0x88, s) /* vmovdqu64 zmm1, [slot] */
@@ -1447,7 +1453,7 @@ static void gen_match(Expr *e) {
     jmp(end);
     place(next);
   }
-  panic_if(-1, PANIC_MATCH, e->line);
+  check_if(e, -1, PANIC_MATCH);
   place(end);
 }
 
@@ -1659,13 +1665,13 @@ static void gen(Expr *e) {
       patch8(fast);
       if (w == 1 || !ba) {
         alu_rm(ALU_CMP, RDX, RAX, 8);
-        panic_if(CC_AE, PANIC_BOUNDS, e->line);
+        check_if(u, CC_AE, PANIC_BOUNDS);
       } else {
         mov_rm(RSI, RAX, 8);
         alu_ri(ALU_SUB, RSI, w);
-        panic_if(CC_B, PANIC_BOUNDS, e->line);
+        check_if(u, CC_B, PANIC_BOUNDS);
         alu_rr(ALU_CMP, RDX, RSI);
-        panic_if(CC_A, PANIC_BOUNDS, e->line);
+        check_if(u, CC_A, PANIC_BOUNDS);
       }
       if (!ba) ins_idx(1, 0x89, -1, RCX, RAX, RDX, 3, 24);
       else if (w == 1) ins_idx(0, 0x88, -1, RCX, RAX, RDX, 0, 24);

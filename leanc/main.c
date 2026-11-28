@@ -60,7 +60,11 @@ static const char *usage =
     "  -o FILE   output executable (default: a.out)\n"
     "  -I DIR    add a module search directory (the runtime Rt.lean must be on it)\n"
     "  -v        print statistics\n"
-    "  -m FILE   write the address of every function to FILE (for reading a profile)\n";
+    "  -m FILE   write the address of every function to FILE (for reading a profile)\n"
+    "  --proven PREFIX    fail unless every runtime check in the functions so named is proven never to fire\n"
+    "  --unproven PREFIX  list the checks in the functions so named that are not (\"\" for all)\n"
+    "  --whole            prove across functions too: what callers pass and what is returned (slower)\n"
+    "  --keep-checks      emit the proven checks all the same: one that fires is a wrong proof\n";
 
 static int real_main(int argc, char **argv) {
   const char *out = "a.out", *input = NULL;
@@ -71,6 +75,10 @@ static int real_main(int argc, char **argv) {
     else if (a[0] == '-' && a[1] == 'I' && a[2]) include_dirs[ninclude++] = intern(a + 2);
     else if (a[0] == '-' && a[1] == 'v' && !a[2]) opt_verbose = true;
     else if (a[0] == '-' && a[1] == 'm' && !a[2] && i + 1 < argc) opt_map = argv[++i];
+    else if (intern(a) == intern("--unproven") && i + 1 < argc) opt_unproven = argv[++i];
+    else if (intern(a) == intern("--proven") && i + 1 < argc && nopt_proven < 16) opt_proven[nopt_proven++] = argv[++i];
+    else if (intern(a) == intern("--keep-checks")) opt_keep_checks = true;
+    else if (intern(a) == intern("--whole")) opt_whole = true;
     else if (a[0] == '-') {
       plat_write(2, usage, strlen(usage));
       return 2;
@@ -101,6 +109,9 @@ static int real_main(int argc, char **argv) {
   for (int i = 0; i < nwork; i++) live_func(work[i]->body, work[i]->vars, work[i]->nvars);
   for (int i = 0; i < ngwork; i++) live_func(gwork[i]->init, gwork[i]->vars, gwork[i]->nvars);
 
+  prove_program();
+  if (prove_missed) fatal("%d checks that had to be proven are not", prove_missed);
+
   Buf elf = {0};
   gen_program(main_fn, &elf);
   if (!plat_write_file(out, elf.p, elf.len, 0755)) fatal("cannot write '%s'", out);
@@ -108,6 +119,9 @@ static int real_main(int argc, char **argv) {
   if (opt_verbose) {
     Buf b = {0};
     buf_fmt(&b, "leanc: %s: %d functions, %d constants, %lu bytes\n", out, nwork, ngwork, elf.len);
+    static const char *what[] = {"array accesses", "Nat operations", "Option.get!", "matches", "panic!"};
+    for (int k = 0; k < 5; k++)
+      buf_fmt(&b, "leanc: %s proven never to fail: %d of %d\n", what[k], prove_done[k], prove_total[k]);
     plat_write(2, b.p, b.len);
   }
   return 0;

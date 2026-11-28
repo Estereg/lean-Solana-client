@@ -135,6 +135,8 @@ def panic (kind line : UInt64) : IO Unit := do
     errStr "String.toNat! on a non-numeric string"
   else if kind == 7 then
     errStr "out of memory"
+  else if kind == 8 then
+    errStr "a check proven never to fail did (a bug in leanc's prover)"
   else
     errStr "internal error"
   errStr " (line "
