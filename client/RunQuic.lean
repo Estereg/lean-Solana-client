@@ -9,22 +9,88 @@ namespace RunQuic
 
 def usage : String :=
   "usage: leansol quic IP:PORT [PROTOCOL] [--identity FILE]\n" ++
-  "  PROTOCOL   what is spoken over the connection: solana-tpu (the default), alpenglow-v1\n"
+  "       leansol quic --listen PORT [PROTOCOL] [--seconds N] [--identity FILE]\n" ++
+  "  PROTOCOL   what is spoken over the connection: solana-tpu (the default when connecting),\n" ++
+  "             alpenglow-v1 (the default when listening)\n" ++
+  "  --listen   take connections instead, for N seconds (10), and send back every datagram received\n"
 
 def fail (why : String) : IO Unit := do
   IO.eprintln s!"leansol quic: {why}"
   Sys.exit 1
+
+/-- Takes connections on a port for some seconds, as a validator's vote port does: says who connected,
+and sends every datagram received back to its sender. -/
+def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seconds : UInt64) : IO Unit := do
+  let sock ← Sys.udpSocket
+  if Sys.isErr (← Sys.bind sock 0 port) then
+    fail s!"cannot listen on UDP port {port}"
+  Sys.setTimeout sock 20 100
+  IO.println s!"listening on port {port} as {Base58.encode identity}, speaking {protocol}"
+  -- the connections, and for each where its other end is
+  let mut conns : Array Quic.Conn := Array.emptyWithCapacity 8
+  let mut ips : Array UInt32 := Array.emptyWithCapacity 8
+  let mut ports : Array UInt16 := Array.emptyWithCapacity 8
+  let mut said : Array Bool := Array.emptyWithCapacity 8
+  let started ← Sys.nowMs
+  repeat
+    if (← Sys.nowMs) - started > 1000 * seconds then
+      break
+    let got ← Sys.recvFrom sock 2048
+    let d := got.data
+    if d.size < 20 then
+      continue
+    -- whose it is: by the id it is addressed to, or, for a first packet, by where it comes from
+    let long := d[0]! &&& 0x80 != 0
+    let to := if long then d.extract 6 (6 + d[5]!.toNat) else d.extract 1 9
+    let mut at_ := conns.size
+    for k in [0:conns.size] do
+      if conns[k]!.ours == to || (long && ips[k]! == got.ip && ports[k]! == got.port && !conns[k]!.established) then
+        at_ := k
+    if at_ == conns.size then
+      let fresh ← IO.getRandomBytes 72
+      match Quic.accept d (fresh.extract 0 32) (fresh.extract 32 64) (fresh.extract 64 72) seed identity protocol with
+      | none => continue
+      | some c =>
+        conns := conns.push c
+        ips := ips.push got.ip
+        ports := ports.push got.port
+        said := said.push false
+    let (c0, answers) := conns[at_]!.receive d
+    let mut c := c0
+    for a in answers do
+      let _ ← Sys.sendTo sock got.ip got.port a
+    if c.established && !said[at_]! then
+      IO.println s!"  {Ip.toString got.ip}:{got.port} connected; the other side is {Base58.encode c.tls.peer}"
+      said := said.set! at_ true
+    for message in c.received do
+      IO.println s!"  a datagram of {message.size} bytes, sent back"
+      let (after, packet) := c.datagram message
+      c := after
+      let _ ← Sys.sendTo sock got.ip got.port packet
+    c := { c with received := Array.emptyWithCapacity 8 }
+    if c.closed && said[at_]! then
+      IO.println s!"  {c.error}"
+      said := said.set! at_ false
+    conns := conns.set! at_ c
 
 def main : IO Unit := do
   let argc ← Sys.argc
   let mut target := ""
   let mut protocol := "solana-tpu"
   let mut identityFile := ""
+  let mut listenPort : UInt16 := 0
+  let mut seconds : UInt64 := 10
   let mut i := 2
   while i < argc do
     let a ← Sys.arg i
     if a == "--identity" && i + 1 < argc then
       identityFile := ← Sys.arg (i + 1)
+      i := i + 2
+    else if a == "--listen" && i + 1 < argc then
+      listenPort := (RunBlock.number (← Sys.arg (i + 1))).toUInt16
+      i := i + 2
+    else if a == "--seconds" && i + 1 < argc then
+      seconds := RunBlock.number (← Sys.arg (i + 1))
       i := i + 2
     else
       if target == "" then
@@ -33,7 +99,7 @@ def main : IO Unit := do
         protocol := a
       i := i + 1
   let (ip, port) := RunBlock.parseAddr target
-  if target == "" || ip == 0 then
+  if listenPort == 0 && (target == "" || ip == 0) then
     fail usage
   let mut seed ← IO.getRandomBytes 32
   if identityFile != "" then
@@ -41,6 +107,9 @@ def main : IO Unit := do
     if seed.size != 32 then
       fail s!"{identityFile} holds no identity key"
   let identity := Ed25519.publicKey seed
+  if listenPort != 0 then
+    listen listenPort (if target == "" then "alpenglow-v1" else target) seed identity seconds
+    return
   let sock ← Sys.udpSocket
   let _ ← Sys.bind sock 0 0
   Sys.setTimeout sock 20 100

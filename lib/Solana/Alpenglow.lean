@@ -350,11 +350,10 @@ def votersWith (voters : ByteArray) (low epoch : UInt64) (key : ByteArray) : Byt
     count := count + 1
   return Wire.putU64 (ByteArray.emptyWithCapacity (out.size + 8)) count ++ out
 
-/-- A validator's BLS secret, which it derives from its identity key so that there is one key to keep:
-the identity signs a fixed message, and the signature is stretched into a number below the groups'
-order the way the BLS standard generates keys (HKDF over a salt hashed until the number is not zero). -/
-def blsSecret (seed identity : ByteArray) : Array UInt64 := Id.run do
-  let material := (Ed25519.sign seed identity "bls-key-derive-alpenglow".toUTF8).push 0
+/-- A BLS secret out of at least 32 bytes of key material, the way the BLS standard generates keys:
+stretched (HKDF, over a salt hashed until the result is not zero) into a number below the groups' order. -/
+def blsKey (material0 : ByteArray) : Array UInt64 := Id.run do
+  let material := material0.push 0
   let info := (ByteArray.empty.push 0).push 48
   let mut salt := "BLS-SIG-KEYGEN-SALT-".toUTF8
   let mut secret : Array UInt64 := Array.replicate 4 0
@@ -365,6 +364,11 @@ def blsSecret (seed identity : ByteArray) : Array UInt64 := Id.run do
       let first := Hkdf.hmac key (info.push 1)
       secret := Bls12381.scalarOf (first ++ (Hkdf.hmac key ((first ++ info).push 2)).extract 0 16)
   return secret
+
+/-- A validator's BLS secret, which it derives from its identity key so that there is one key to keep:
+the identity signs a fixed message, and the signature is the material the key is made from. -/
+def blsSecret (seed identity : ByteArray) : Array UInt64 :=
+  blsKey (Ed25519.sign seed identity "bls-key-derive-alpenglow".toUTF8)
 
 def proofDomain : ByteArray := "BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_".toUTF8
 

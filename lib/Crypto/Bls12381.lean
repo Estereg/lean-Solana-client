@@ -397,6 +397,29 @@ def toBytes (a : Point) (twisted : Bool) : ByteArray :=
     let q := a.affine
     let b := if twisted then bytesOf q.x.b ++ bytesOf q.x.a else bytesOf q.x.a
     b.set! 0 (b[0]! ||| (if q.y.larger then 0xA0 else 0x80))
+/-- A point of the twisted curve written in full, 192 bytes: x, then y, each most significant byte
+first and second half first, with the flag for the point at infinity on top. It must be on the curve
+and in the group. -/
+def ofWide (b : ByteArray) : Option Point := Id.run do
+  if b.size != 192 || b[0]! &&& 0xA0 != 0 then
+    return none
+  if b[0]! &&& 0x40 != 0 then
+    return some infinity
+  match fieldOf b 0, fieldOf b 48, fieldOf b 96, fieldOf b 144 with
+  | some x1, some x0, some y1, some y0 =>
+    let x : Fp2 := ⟨x0, x1⟩
+    let y : Fp2 := ⟨y0, y1⟩
+    let four := small 4
+    let point : Point := ⟨x, y, Fp2.one⟩
+    return if y.sqr.same ((x.sqr.mul x).add ⟨four, four⟩) && point.inGroup then some point else none
+  | _, _, _, _ => return none
+
+def toWide (a : Point) : ByteArray :=
+  if a.isInfinity then (Fast.zeroed 192 192).set! 0 0x40
+  else
+    let q := a.affine
+    bytesOf q.x.b ++ bytesOf q.x.a ++ bytesOf q.y.b ++ bytesOf q.y.a
+
 end Point
 
 /-- The order of both groups: a point of either, times this, is nothing. -/

@@ -506,7 +506,11 @@ Votes are exchanged among the validators admitted to the epoch and nobody else. 
 
 [`tests/quic.lean`](tests/quic.lean) checks the ciphers on published values (the RFCs' and NIST's) and then has two ends of a connection talk in memory: the handshake, datagrams both ways, a packet repeated or changed (dropped), a server that speaks another protocol (refused, and told so), and lost datagrams sent again.
 
-**Limits.** The accepting side has only met this file's own connecting side, not yet the library validators use. Connections are not yet kept alive, their keys are not renewed, a connection id is never retired, and loss is handled only during the handshake. The votes themselves, and the rules for casting them, are the next piece: see [Limits and roadmap](#limits-and-roadmap).
+The accepting side (`leansol quic --listen PORT`) has been run against the library validators use, set up the way they set it up (quinn and rustls with Agave's TLS helpers, in a program kept outside this repository): each end proved its identity to the other, datagrams of 6 to 1,000 bytes went both ways, the connection stayed up through its keep-alives, and it closed with the validators' own code for a normal close.
+
+**What is said over it.** A vote is a BLS signature of a few bytes: the kind of vote, the slot, the block's id where one is meant, the cluster's shred version. Six kinds: that a block is its slot's, that a slot is final, that it is to be skipped, weaker second votes for a block or for skipping, and one for the chain's first block under these rules. Enough votes of a kind make a certificate: the signatures added up, with a bitmap of who signed by rank in the epoch's stake order, two ranks to the bit or, where a certificate may mix a vote with its weaker second, five ranks to the byte in threes. [`lib/Solana/Votes.lean`](lib/Solana/Votes.lean) is those twelve messages in 130 lines: their bytes, casting a vote, and checking a vote or a certificate against the epoch's validators. [`tests/votes.lean`](tests/votes.lean) prints votes and certificates for seven validators; Agave's own crates, in the same program outside the repository, print the same bytes and the same verdicts.
+
+**Limits.** Connections are not yet kept alive from this side, their keys are not renewed, a connection id is never retired, and loss is handled only during the handshake. Votes are not yet collected, and none is cast: the rules for that are the next piece, see [Limits and roadmap](#limits-and-roadmap).
 
 ## Run on-chain programs
 
@@ -1046,9 +1050,10 @@ ok    transaction (official Lean agrees)
 ok    txformat (official Lean agrees)
 ok    versions (official Lean agrees)
 ok    vote (official Lean agrees)
+ok    votes (official Lean agrees)
 ok    zkproof (official Lean agrees)
 ok    zstd (official Lean agrees)
-36 passed, 0 failed
+37 passed, 0 failed
 ```
 
 The tests not marked "official Lean agrees" either use raw syscalls (`fork`, futexes), which exist only as machine code, or check behaviour specific to `leanc` (aborting on a bounds error, in-place updates).
@@ -1061,7 +1066,7 @@ Measured on one machine (Xeon Gold 5515+), single core unless noted. They are he
 |---|---|
 | `leanc` source | about 6,400 lines of C |
 | `leanc` binary | 166 KB, static, zero undefined symbols |
-| Lean in this repo | 22,200 lines: runtime 814, libraries 16,190, client 5,190 |
+| Lean in this repo | 22,480 lines: runtime 814, libraries 16,400, client 5,270 |
 | Compiling the whole client | **about 0.1 s** |
 | `leansol` binary | **1.2 MB**, static |
 | Full build from a fresh clone | about 0.1 s |
@@ -1147,7 +1152,7 @@ Being straightforward about what this is:
 - **The compiler is not self-hosted.** Its source is C. Nothing in the build uses a C toolchain, because a prebuilt compiler is checked in, but changing the compiler does.
 - **A subset of Lean.** No type classes or higher-order functions is a real restriction; the libraries here are written around it.
 - **`Nat` is 64 bits** (overflow traps rather than wraps; see above).
-- **Young code.** The compiler has been exercised by about 22,200 lines of Lean and the test suite, not by years of users. The Ed25519 implementation is variable-time, which is fine for verifying public data and not what you want around long-lived secret keys.
+- **Young code.** The compiler has been exercised by about 22,480 lines of Lean and the test suite, not by years of users. The Ed25519 implementation is variable-time, which is fine for verifying public data and not what you want around long-lived secret keys.
 - **The network moves.** Wire formats follow agave's current gossip code; when the protocol changes, this needs to follow.
 
 ## How this relates to lean-svm
