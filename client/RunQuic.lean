@@ -12,7 +12,8 @@ def usage : String :=
   "       leansol quic --listen PORT [PROTOCOL] [--seconds N] [--identity FILE]\n" ++
   "  PROTOCOL   what is spoken over the connection: solana-tpu (the default when connecting),\n" ++
   "             alpenglow-v1 (the default when listening)\n" ++
-  "  --listen   take connections instead, for N seconds (10), and send back every datagram received\n"
+  "  --listen   take connections instead, for N seconds (10), and send back every datagram received\n" ++
+  "  --renew    (listening) renew this side's keys at every fourth datagram\n"
 
 def fail (why : String) : IO Unit := do
   IO.eprintln s!"leansol quic: {why}"
@@ -20,7 +21,7 @@ def fail (why : String) : IO Unit := do
 
 /-- Takes connections on a port for some seconds, as a validator's vote port does: says who connected,
 and sends every datagram received back to its sender. -/
-def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seconds : UInt64) : IO Unit := do
+def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seconds : UInt64) (renew : Bool) : IO Unit := do
   let sock ← Sys.udpSocket
   if Sys.isErr (← Sys.bind sock 0 port) then
     fail s!"cannot listen on UDP port {port}"
@@ -31,6 +32,7 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
   let mut ips : Array UInt32 := Array.emptyWithCapacity 8
   let mut ports : Array UInt16 := Array.emptyWithCapacity 8
   let mut said : Array Bool := Array.emptyWithCapacity 8
+  let mut echoed := 0
   let started ← Sys.nowMs
   repeat
     if (← Sys.nowMs) - started > 1000 * seconds then
@@ -38,6 +40,12 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
     let got ← Sys.recvFrom sock 2048
     let d := got.data
     if d.size < 20 then
+      -- (nothing came for a tenth of a second: the acknowledgements saved up go out)
+      for k in [0:conns.size] do
+        let (c, out) := conns[k]!.tick
+        conns := conns.set! k c
+        for a in out do
+          let _ ← Sys.sendTo sock ips[k]! ports[k]! a
       continue
     -- whose it is: by the id it is addressed to, or, for a first packet, by where it comes from
     let long := d[0]! &&& 0x80 != 0
@@ -64,6 +72,10 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
       said := said.set! at_ true
     for message in c.received do
       IO.println s!"  a datagram of {message.size} bytes, sent back"
+      echoed := echoed + 1
+      if renew && echoed % 4 == 0 then
+        c := c.renew
+        IO.println "  (with this side's keys renewed)"
       let (after, packet) := c.datagram message
       c := after
       let _ ← Sys.sendTo sock got.ip got.port packet
@@ -80,6 +92,7 @@ def main : IO Unit := do
   let mut identityFile := ""
   let mut listenPort : UInt16 := 0
   let mut seconds : UInt64 := 10
+  let mut renewKeys := false
   let mut i := 2
   while i < argc do
     let a ← Sys.arg i
@@ -89,6 +102,9 @@ def main : IO Unit := do
     else if a == "--listen" && i + 1 < argc then
       listenPort := (RunBlock.number (← Sys.arg (i + 1))).toUInt16
       i := i + 2
+    else if a == "--renew" then
+      renewKeys := true
+      i := i + 1
     else if a == "--seconds" && i + 1 < argc then
       seconds := RunBlock.number (← Sys.arg (i + 1))
       i := i + 2
@@ -108,7 +124,7 @@ def main : IO Unit := do
       fail s!"{identityFile} holds no identity key"
   let identity := Ed25519.publicKey seed
   if listenPort != 0 then
-    listen listenPort (if target == "" then "alpenglow-v1" else target) seed identity seconds
+    listen listenPort (if target == "" then "alpenglow-v1" else target) seed identity seconds renewKeys
     return
   let sock ← Sys.udpSocket
   let _ ← Sys.bind sock 0 0

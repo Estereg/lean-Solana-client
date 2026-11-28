@@ -86,7 +86,15 @@ def longHeader (level : Nat) (to from_ : ByteArray) (number : UInt64) (payload :
   let ids := ((b.push to.size.toUInt8) ++ to).push from_.size.toUInt8 ++ from_
   be32 (putVar (if level == 0 then ids.push 0 else ids) (payload + 20).toUInt64) number
 
-def shortHeader (to : ByteArray) (number : UInt64) : ByteArray := be32 ((ByteArray.empty.push 0x43) ++ to) number
+/-- The header of an application packet: the form, which generation of keys seals it (`turn`), the id, the number. -/
+def shortHeader (to : ByteArray) (number : UInt64) (turn : Bool) : ByteArray :=
+  be32 ((ByteArray.empty.push (if turn then 0x47 else 0x43)) ++ to) number
+
+/-- The keys that follow these when either side renews them: from the secret that follows `secret`;
+the key that masks headers stays. Returns that secret too. -/
+def renewed (secret : ByteArray) (old : Keys) : Keys × ByteArray :=
+  let next := Hkdf.expandLabel secret "quic ku" ByteArray.empty 32
+  (⟨Aes.roundKeys (Hkdf.expandLabel next "quic key" ByteArray.empty 16), Hkdf.expandLabel next "quic iv" ByteArray.empty 12, old.header⟩, next)
 
 /-- A packet: the header (ending in the four bytes of the number), the payload sealed with the header
 vouched for, and then the number and the low bits of the first byte masked. -/
@@ -108,11 +116,15 @@ structure Packet where
   next : Nat
   /-- (initial and handshake packets) the sender's connection id -/
   source : ByteArray
+  /-- (application packets) it is sealed with the keys that follow those in use -/
+  turned : Bool
 
 /-- The packet at `o` in datagram `d`. `ownId` is the size of the connection id the other side addresses
-this one by; `keys` and `expected` (one more than the highest number received) are per level. -/
-def packetAt (d : ByteArray) (o ownId : Nat) (keys : Array Keys) (expected : Array UInt64) : Packet := Id.run do
-  let unread : Packet := ⟨3, 0, ByteArray.empty, d.size, ByteArray.empty⟩
+this one by; `keys` and `expected` (one more than the highest number received) are per level, with a
+fourth set of keys: those that follow the application's, should the sender have renewed them (it says
+so in a bit of the header, which is `turn` for the keys in use). -/
+def packetAt (d : ByteArray) (o ownId : Nat) (keys : Array Keys) (expected : Array UInt64) (turn : Bool) : Packet := Id.run do
+  let unread : Packet := ⟨3, 0, ByteArray.empty, d.size, ByteArray.empty, false⟩
   if o >= d.size then
     return unread
   let first := d[o]!
@@ -142,9 +154,12 @@ def packetAt (d : ByteArray) (o ownId : Nat) (keys : Array Keys) (expected : Arr
     level := if kind == 0 then 0 else if kind == 2 then 1 else 3
   if level == 3 || keys[level]!.key.size == 0 || numberAt + 20 > stop then
     return { unread with next := stop }
-  let k := keys[level]!
-  let mask := Aes.encrypt k.header d (numberAt + 4)
+  let mask := Aes.encrypt keys[level]!.header d (numberAt + 4)
   let opened := first ^^^ (mask[0]! &&& (if long then 0x0f else 0x1f))
+  let turned := level == 2 && (opened &&& 4 != 0) != turn
+  let k := if turned then keys[3]! else keys[level]!
+  if k.key.size == 0 then
+    return { unread with next := stop }
   let width := (opened &&& 3).toNat + 1
   let mut header := (d.extract o (numberAt + width)).set! 0 opened
   let mut short : UInt64 := 0
@@ -160,7 +175,7 @@ def packetAt (d : ByteArray) (o ownId : Nat) (keys : Array Keys) (expected : Arr
     else if near > want + window / 2 && near >= window then near - window else near
   match Aes.unshut k.key (nonce k.iv number) header (d.extract (numberAt + width) stop) with
   | none => return { unread with next := stop }
-  | some payload => return ⟨level, number, payload, stop, source⟩
+  | some payload => return ⟨level, number, payload, stop, source, turned⟩
 
 -- ------------------------------------------------------------------- what has arrived
 
@@ -270,6 +285,20 @@ structure Conn where
   received : Array ByteArray
   /-- an answer owed to a probe of the path -/
   probe : ByteArray
+  /-- packets of datagrams received since the last acknowledgement (they are acknowledged ten at a
+  time, or when `tick` is called), and whether something else arrived that is acknowledged at once -/
+  waiting : Nat
+  urgent : Bool
+  /-- the application's keys are renewed now and then, by either side, the other following: which
+  generation is in use for sending and which for receiving (as the bit in the header says it), the
+  secrets of those (for sending, for receiving), and the next generation's keys for receiving -/
+  turn : Bool
+  heard : Bool
+  secrets : Array ByteArray
+  following : Keys
+  /-- the sequence number of the id the other side is addressed by, and those of its ids to give up -/
+  theirNumber : UInt64
+  retire : Array UInt64
   deriving Inhabited
 
 def Conn.close (c : Conn) (why : String) : Conn :=
@@ -280,7 +309,7 @@ def Conn.packet (c : Conn) (level : Nat) (frames : ByteArray) : Conn × ByteArra
   let s := c.spaces[level]!
   -- (enough bytes after the number for the header's mask to be drawn from)
   let payload := if frames.size < 4 then Fast.pushZeros frames (4 - frames.size) else frames
-  let header := if level == 2 then shortHeader c.theirs s.next else longHeader level c.theirs c.ours s.next payload.size
+  let header := if level == 2 then shortHeader c.theirs s.next c.turn else longHeader level c.theirs c.ours s.next payload.size
   ({ c with spaces := c.spaces.set! level { s with next := s.next + 1 } }, protect s.send header s.next payload)
 
 /-- The handshake bytes of `level` from `from_` on, as a frame. -/
@@ -301,7 +330,8 @@ is to be spoken over the connection. -/
 def connect (random secret ownId theirId seed identity : ByteArray) (name protocol : String) : Conn × ByteArray :=
   let (tls, hello) := Tls.hello random secret name protocol (parameters ownId ByteArray.empty)
   let first := { newSpace with send := initialKeys theirId false, recv := initialKeys theirId true, outbound := hello }
-  let c : Conn := ⟨false, #[first, newSpace, newSpace], theirId, ownId, tls, seed, identity, false, false, false, false, "", Array.emptyWithCapacity 8, ByteArray.empty⟩
+  let c : Conn := ⟨false, #[first, newSpace, newSpace], theirId, ownId, tls, seed, identity, false, false, false, false, "", Array.emptyWithCapacity 8, ByteArray.empty,
+    0, false, false, false, Array.emptyWithCapacity 2, noKeys, 0, Array.emptyWithCapacity 2⟩
   c.opening
 
 /-- A server's end of a connection a client is opening with the datagram `d`, which is then to be
@@ -313,13 +343,15 @@ def accept (d random secret ownId seed identity : ByteArray) (protocol : String)
     let first := d.extract 6 (6 + d[5]!.toNat)
     let space := { newSpace with send := initialKeys first true, recv := initialKeys first false }
     some ⟨true, #[space, newSpace, newSpace], ByteArray.empty, ownId, Tls.session true random secret protocol (parameters ownId first),
-      seed, identity, false, false, false, false, "", Array.emptyWithCapacity 8, ByteArray.empty⟩
+      seed, identity, false, false, false, false, "", Array.emptyWithCapacity 8, ByteArray.empty,
+      0, false, false, false, Array.emptyWithCapacity 2, noKeys, 0, Array.emptyWithCapacity 2⟩
 
 /-- Takes the frames of a packet that arrived at `level`. -/
 def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run do
   let mut c := c0
   let mut o := 0
   let mut wantsAnswer := false
+  let mut atOnce := false
   while o < payload.size && !c.closed do
     let kind := payload[o]!
     o := o + 1
@@ -347,6 +379,7 @@ def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run
       c := { c with closed := true, error := s!"closed by the other side, code {code}{if kind == 0x1d then " (application)" else ""}: {String.fromUTF8! reason}" }
       continue
     wantsAnswer := true
+    atOnce := atOnce || (kind != 0x30 && kind != 0x31)
     if kind == 1 then
       continue
     if kind == 6 then
@@ -360,9 +393,13 @@ def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run
       o := a + size.toNat
     else if kind == 0x18 then
       -- another connection id to address them by: its sequence number, which to retire, the id, a reset token
-      let (_, a) := varAt payload o
-      let (_, b) := varAt payload a
-      o := b + 1 + (if b < payload.size then payload[b]!.toNat else 0) + 16
+      let (number, a) := varAt payload o
+      let (upTo, b) := varAt payload a
+      let size := if b < payload.size then payload[b]!.toNat else 0
+      o := b + 1 + size + 16
+      -- (if the id in use is among those to retire, this one takes its place and the old one is given up)
+      if o <= payload.size && upTo > c.theirNumber && number >= upTo then
+        c := { c with theirs := payload.extract (b + 1) (b + 1 + size), retire := c.retire.push c.theirNumber, theirNumber := number }
     else if kind == 0x1a then
       c := { c with probe := payload.extract o (o + 8) }
       o := o + 8
@@ -402,7 +439,7 @@ def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run
     if o > payload.size then
       c := c.close "a frame runs past the end of its packet"
   if wantsAnswer then
-    c := { c with spaces := c.spaces.set! level { c.spaces[level]! with owed := true } }
+    c := { c with spaces := c.spaces.set! level { c.spaces[level]! with owed := true }, urgent := c.urgent || atOnce || level != 2, waiting := c.waiting + 1 }
   return c
 
 /-- Hands TLS the handshake messages that have arrived whole at `level`, and takes from it the keys of
@@ -434,13 +471,16 @@ def Conn.handshake (c0 : Conn) (level : Nat) : Conn := Id.run do
     if tls.stage == 2 && !c.server then
       let last := { c.spaces[2]! with send := keysOf tls.clientTraffic, recv := keysOf tls.serverTraffic }
       c := { c with spaces := (c.spaces.set! 1 { c.spaces[1]! with outbound := late }).set! 2 last }
+    if tls.stage == 2 then
+      let theirs := if c.server then tls.clientTraffic else tls.serverTraffic
+      c := { c with secrets := #[if c.server then tls.serverTraffic else tls.clientTraffic, theirs], following := (renewed theirs c.spaces[2]!.recv).1 }
   return c
 
 /-- What there is to send now, as one datagram or none: at each level an acknowledgement if one is
 owed and any handshake bytes not yet sent; at the last also the server's word that the handshake is
 done and an answer to a probe. A server's initial packet is filled up so that the datagram has 1,200
 bytes, as the first packets of a connection must. -/
-def Conn.flush (c0 : Conn) : Conn × Array ByteArray := Id.run do
+def Conn.flush (c0 : Conn) (all : Bool) : Conn × Array ByteArray := Id.run do
   let mut c := c0
   let mut out := ByteArray.empty
   for step in [0:3] do
@@ -449,8 +489,13 @@ def Conn.flush (c0 : Conn) : Conn × Array ByteArray := Id.run do
     let s := c.spaces[level]!
     let more := s.gone < s.outbound.size
     if s.send.key.size != 0 && (level != 0 || (c.server && c.tls.stage == 1 && more))
-        && (s.owed || more || (level == 2 && (c.probe.size == 8 || c.toConfirm))) then
+        && ((s.owed && (level != 2 || all || c.urgent || c.waiting >= 10)) || more
+          || (level == 2 && (c.probe.size == 8 || c.toConfirm || c.retire.size != 0))) then
       let mut frames := acknowledgement s.seen
+      if level == 2 then
+        for number in c.retire do
+          frames := putVar (frames.push 0x19) number
+        c := { c with retire := Array.emptyWithCapacity 2, waiting := 0, urgent := false }
       if more then
         frames := frames ++ cryptoFrame s.outbound s.gone
       if level == 2 && c.toConfirm then
@@ -470,14 +515,21 @@ def Conn.flush (c0 : Conn) : Conn × Array ByteArray := Id.run do
       out := if level == 0 then packet ++ out else out ++ packet
   return (c, if out.size == 0 then Array.emptyWithCapacity 0 else #[out])
 
+/-- Renews this side's keys for sending; the other side follows when it sees a packet sealed with them. -/
+def Conn.renew (c : Conn) : Conn :=
+  if c.secrets.size != 2 then c
+  else
+    let (sending, mine) := renewed c.secrets[0]! c.spaces[2]!.send
+    { c with turn := !c.turn, secrets := #[mine, c.secrets[1]!], spaces := c.spaces.set! 2 { c.spaces[2]! with send := sending } }
+
 /-- A datagram arrives: the connection after it, and the datagrams to send in answer. -/
 def Conn.receive (c0 : Conn) (d : ByteArray) : Conn × Array ByteArray := Id.run do
   let mut c := c0
   let mut o := 0
   for _ in [0:8] do
     if o < d.size && !c.closed then
-      let keys := #[c.spaces[0]!.recv, c.spaces[1]!.recv, c.spaces[2]!.recv]
-      let p := packetAt d o c.ours.size keys #[c.spaces[0]!.expected, c.spaces[1]!.expected, c.spaces[2]!.expected]
+      let keys := #[c.spaces[0]!.recv, c.spaces[1]!.recv, c.spaces[2]!.recv, c.following]
+      let p := packetAt d o c.ours.size keys #[c.spaces[0]!.expected, c.spaces[1]!.expected, c.spaces[2]!.expected] c.heard
       o := if p.next > o then p.next else d.size
       if p.level < 3 && !(hasSeen c.spaces[p.level]!.seen p.number) then
         let s := c.spaces[p.level]!
@@ -485,6 +537,15 @@ def Conn.receive (c0 : Conn) (d : ByteArray) : Conn × Array ByteArray := Id.run
         -- (from its first packet on the server is addressed by the id it chose)
         if p.level < 2 && p.source.size != 0 then
           c := { c with theirs := p.source }
+        if p.turned then
+          -- the other side sends with renewed keys: they are the ones to receive with from here on, the
+          -- keys after them are made ready, and this side renews its own if it was not the one that began
+          let (_, yours) := renewed c.secrets[1]! c.following
+          c := { c with heard := !c.heard, secrets := #[c.secrets[0]!, yours], following := (renewed yours c.following).1, spaces := c.spaces.set! 2 { c.spaces[2]! with recv := c.following } }
+          if c.turn != c.heard then
+            c := c.renew
+        if c.server && c.established && p.level == 1 then
+          c := { c with toConfirm := true }
         c := (c.frames p.level p.payload).handshake p.level
   if c.closed then
     -- (closed here over something the other side sent: it is told so, once, with the code for a failed handshake)
@@ -493,7 +554,10 @@ def Conn.receive (c0 : Conn) (d : ByteArray) : Conn × Array ByteArray := Id.run
     let level := if c.spaces[2]!.send.key.size != 0 && c.established then 2 else if c.spaces[1]!.send.key.size != 0 then 1 else 0
     let (after, packet) := c.packet level (putVar (ByteArray.empty.push 0x1c) 0x128 ++ (ByteArray.empty.push 0).push 0)
     return ({ after with farewell := false }, #[packet])
-  return c.flush
+  return c.flush false
+
+/-- To be called every few tens of milliseconds: sends the acknowledgements that were being saved up. -/
+def Conn.tick (c : Conn) : Conn × Array ByteArray := if c.closed then (c, Array.emptyWithCapacity 0) else c.flush true
 
 /-- When nothing has come for a while during the handshake: what was last sent is sent again, in new packets. -/
 def Conn.again (c : Conn) : Conn × Array ByteArray :=
@@ -501,12 +565,12 @@ def Conn.again (c : Conn) : Conn × Array ByteArray :=
   else if c.spaces[1]!.send.key.size == 0 then
     let (d, packet) := ({ c with spaces := c.spaces.set! 0 { c.spaces[0]! with gone := 0 } }).opening
     (d, #[packet])
-  else ({ c with spaces := (c.spaces.set! 0 { c.spaces[0]! with gone := 0 }).set! 1 { c.spaces[1]! with gone := 0, owed := true } }).flush
+  else ({ c with spaces := (c.spaces.set! 0 { c.spaces[0]! with gone := 0 }).set! 1 { c.spaces[1]! with gone := 0, owed := true } }).flush true
 
 /-- A datagram to send over an established connection, carrying `payload`. -/
 def Conn.datagram (c : Conn) (payload : ByteArray) : Conn × ByteArray :=
   let s := c.spaces[2]!
-  let d := { c with spaces := c.spaces.set! 2 { s with owed := false } }
+  let d := { c with spaces := c.spaces.set! 2 { s with owed := false }, waiting := 0, urgent := false }
   d.packet 2 (acknowledgement s.seen ++ putVar (ByteArray.empty.push 0x31) payload.size.toUInt64 ++ payload)
 
 /-- A packet that keeps the connection alive, or one that ends it. -/

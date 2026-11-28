@@ -96,8 +96,30 @@ def main : IO Unit := do
     let (c6, ping) := c5.ping
     let (s9, acks) := deliver s8 #[ping]
     IO.println s!"a ping is answered:{sizes acks}"
-    let (_, bye) := c6.goodbye
-    let (s10, _) := deliver s9 #[bye]
+    -- acknowledgements of datagrams are saved up: ten packets, or until the clock says so
+    let mut ca := c6
+    let mut sa := s9
+    let mut answered := ""
+    for i in [0:12] do
+      let (next, packet) := ca.datagram s!"vote {i}".toUTF8
+      ca := next
+      let (after, back) := deliver sa #[packet]
+      sa := after
+      answered := answered ++ (if back.size == 0 then "." else "A")
+    let (sb, late) := sa.tick
+    IO.println s!"twelve datagrams, the server has {sb.received.size}; acknowledged (A) after each: {answered}; and at the next tick:{sizes late}"
+    -- either side may renew its keys; the other follows
+    let (cb, renewedVote) := ca.renew.datagram "with new keys".toUTF8
+    let (sc, _) := deliver sb #[renewedVote]
+    let (sd, renewedBack) := sc.datagram "and back".toUTF8
+    let (cc, _) := deliver cb #[renewedBack]
+    let (se, again) := sd.renew.datagram "renewed again".toUTF8
+    let (cd, _) := deliver cc #[again]
+    let (ce, last) := cd.datagram "and once more".toUTF8
+    let (sf, _) := deliver se #[last]
+    IO.println s!"keys renewed by the client, then by the server: the server has {sf.received.size}, the client {ce.received.size}"
+    let (_, bye) := ce.goodbye
+    let (s10, _) := deliver sf #[bye]
     IO.println s!"the client closes: {s10.closed}, {s10.error}"
 
     -- what is refused, and what is sent again

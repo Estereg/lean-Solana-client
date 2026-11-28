@@ -21,7 +21,9 @@ a datagram to the server: 42 bytes; it has 1: a vote
 one back: the client has 1: another
 the same packet again: the server has 1
 a packet with a bit changed: the server has 1; as sent: 2
-a ping is answered: 36 bytes (486b5d2b3cd2aeea)
+a ping is answered: 34 bytes (594381268d3b4693)
+twelve datagrams, the server has 14; acknowledged (A) after each: .........A..; and at the next tick: 34 bytes (a669f744b30791b0)
+keys renewed by the client, then by the server: the server has 16, the client 3
 the client closes: true, closed by the other side, code 0: 
 a server that speaks something else: the client offers no cipher, group or protocol spoken here; 50 bytes (49b024d34e797829)
 a datagram that opens nothing: false
