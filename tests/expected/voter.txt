@@ -1,0 +1,35 @@
+start at root 399 R: nothing
+block 400 A on R, executed: votes for 400 A
+block 401 B on A: votes for 401 B
+certificate: 400 A notarized: votes final 400
+the same certificate again: nothing
+certificate: slot 400 final: takes as root 400 A
+certificate: 401 B final at once: takes as root 401 B
+time 1999: nothing
+time 2000: votes to skip 402; votes to skip 403
+block 402 C on B, too late: nothing
+block 404 D on B, before that is known: nothing
+certificate: 402 skipped: nothing
+certificate: 403 skipped: votes for 404 D
+block 404 E on A, another version: nothing
+certificate: 404 E notarized (not what was voted for): nothing
+certificate: 404 D notarized: votes final 404
+block 405 F on D: votes for 405 F
+certificate: slot 405 final (no block named yet): nothing
+certificate: 405 F notarized: votes final 405; takes as root 405 F
+block 407 G on F (406 passed over): nothing
+time 3300: votes to skip 406; votes to skip 407
+certificate: 408 H final at once, block not here: wants block 408 H
+certificate: 406 and 407 skipped: nothing
+block 408 H on F arrives: votes for 408 H; takes as root 408 H
+block 409 I on H: votes for 409 I
+the record of votes: 90 bytes
+restart at root 408 H, record put back: nothing
+block 409 J on H, another version: nothing
+certificate: 409 I notarized: votes final 409; wants block 409 I
+time 9000: votes to skip 410; votes to skip 411
+restart with the record from before that vote: nothing
+block 409 J on H: votes for 409 J
+restart with no record: nothing
+block 409 J on H: nothing
+time 5600: votes to skip 409; votes to skip 410; votes to skip 411

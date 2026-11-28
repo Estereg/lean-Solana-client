@@ -510,7 +510,9 @@ The accepting side (`leansol quic --listen PORT`) has been run against the libra
 
 **What is said over it.** A vote is a BLS signature of a few bytes: the kind of vote, the slot, the block's id where one is meant, the cluster's shred version. Six kinds: that a block is its slot's, that a slot is final, that it is to be skipped, weaker second votes for a block or for skipping, and one for the chain's first block under these rules. Enough votes of a kind make a certificate: the signatures added up, with a bitmap of who signed by rank in the epoch's stake order, two ranks to the bit or, where a certificate may mix a vote with its weaker second, five ranks to the byte in threes. [`lib/Solana/Votes.lean`](lib/Solana/Votes.lean) is those twelve messages in 130 lines: their bytes, casting a vote, and checking a vote or a certificate against the epoch's validators. [`tests/votes.lean`](tests/votes.lean) prints votes and certificates for seven validators; Agave's own crates, in the same program outside the repository, print the same bytes and the same verdicts.
 
-**Limits.** Connections are not yet kept alive from this side, and loss is handled only during the handshake (datagrams are not sent again by design). Votes are not yet collected, and none is cast: the rules for that are the next piece, see [Limits and roadmap](#limits-and-roadmap).
+**When to vote.** [`lib/Solana/Voter.lean`](lib/Solana/Voter.lean) is the rules as a value that takes events and says what to do: a block that was executed and found valid, a certificate that was checked, or the time goes in; votes to send, a new root, or a block to fetch come out. Slots come in windows of four. The first block of a window is voted for only if its slot and parent are *ready* as a pair (the parent certified, every slot between certified skipped); a later block only if it is built on the slot before and this validator voted for that very parent; a slot not voted in by its deadline is skipped along with the rest of its window; a slot is voted final only on a certificate for the very block voted for, and never after a skip there. That is the least of Alpenglow's rules that votes usefully and cannot contradict itself: certificates are taken from others (every validator sends on each one it learns of), and the weaker second votes are not cast. The votes of the slots since the root are a record of 41 bytes a slot, to be on disk before a vote leaves; put back after a restart, nothing recorded is voted otherwise, and no vote is sent in a slot from before the record. [`tests/voter.lean`](tests/voter.lean) walks it through small histories: a window that goes well, late slots, a leader's two versions of a block, certificates in either order, restarts with the record, with a stale one, and with none.
+
+**Limits.** Connections are not yet kept alive from this side, and loss is handled only during the handshake (datagrams are not sent again by design). The rules are not yet joined to the node: no vote is sent. For that the node must execute blocks before they are final, see [Limits and roadmap](#limits-and-roadmap).
 
 ## Run on-chain programs
 
@@ -1050,10 +1052,11 @@ ok    transaction (official Lean agrees)
 ok    txformat (official Lean agrees)
 ok    versions (official Lean agrees)
 ok    vote (official Lean agrees)
+ok    voter (official Lean agrees)
 ok    votes (official Lean agrees)
 ok    zkproof (official Lean agrees)
 ok    zstd (official Lean agrees)
-37 passed, 0 failed
+38 passed, 0 failed
 ```
 
 The tests not marked "official Lean agrees" either use raw syscalls (`fork`, futexes), which exist only as machine code, or check behaviour specific to `leanc` (aborting on a bounds error, in-place updates).
@@ -1066,7 +1069,7 @@ Measured on one machine (Xeon Gold 5515+), single core unless noted. They are he
 |---|---|
 | `leanc` source | about 6,400 lines of C |
 | `leanc` binary | 166 KB, static, zero undefined symbols |
-| Lean in this repo | 22,480 lines: runtime 814, libraries 16,400, client 5,270 |
+| Lean in this repo | 22,930 lines: runtime 814, libraries 16,830, client 5,290 |
 | Compiling the whole client | **about 0.1 s** |
 | `leansol` binary | **1.2 MB**, static |
 | Full build from a fresh clone | about 0.1 s |
@@ -1152,7 +1155,7 @@ Being straightforward about what this is:
 - **The compiler is not self-hosted.** Its source is C. Nothing in the build uses a C toolchain, because a prebuilt compiler is checked in, but changing the compiler does.
 - **A subset of Lean.** No type classes or higher-order functions is a real restriction; the libraries here are written around it.
 - **`Nat` is 64 bits** (overflow traps rather than wraps; see above).
-- **Young code.** The compiler has been exercised by about 22,480 lines of Lean and the test suite, not by years of users. The Ed25519 implementation is variable-time, which is fine for verifying public data and not what you want around long-lived secret keys.
+- **Young code.** The compiler has been exercised by about 22,930 lines of Lean and the test suite, not by years of users. The Ed25519 implementation is variable-time, which is fine for verifying public data and not what you want around long-lived secret keys.
 - **The network moves.** Wire formats follow agave's current gossip code; when the protocol changes, this needs to follow.
 
 ## How this relates to lean-svm
