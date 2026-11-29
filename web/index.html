@@ -108,6 +108,8 @@
   .val .kv { margin-top: 14px; }
   .val .kv a { color: var(--ink); }
   .val .kv a:hover { color: var(--amber); }
+  .val .wide { grid-column: 1 / -1; }
+  .val .rehearse { margin: 0; color: var(--ink-dim); font-size: 15px; max-width: 90ch; }
   .val-note { margin: 14px 0 0; font: 12px var(--mono); color: var(--ink-faint); }
   .val-note a { color: var(--ink-dim); }
   @media (max-width: 900px) { .val { grid-template-columns: minmax(0, 1fr); } }
@@ -295,8 +297,12 @@
             <dl class="kv">
               <dt>latest</dt><dd id="v-slot">—</dd>
               <dt>behind the tip</dt><dd id="v-behind">—</dd>
-              <dt>rehearsal</dt><dd>in 1,134 live slots it chose the block mainnet made final 983 times, skipped 151 that reached it too late, and never chose a wrong one</dd>
             </dl>
+          </div>
+          <div class="wide">
+            <h3>Rehearsal, before the stake</h3>
+            <p class="rehearse">In 1,134 live slots at the tip it voted, in shadow, for the very block mainnet made final 983 times,
+              voted to skip 151 whose block reached it too late, and never chose a wrong block.</p>
           </div>
         </div>
         <p class="val-note">All hardware for this validator is funded by <a href="#fund">$LEAN</a>.</p>
