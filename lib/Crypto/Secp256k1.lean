@@ -88,28 +88,36 @@ def add (a b : Point) : Point :=
       let y3 := fsub (fmul r (fsub v x3)) (fmul s1 hhh)
       ⟨x3, y3, fmul h (fmul a.z b.z)⟩
 
+theorem below4 (x : UInt64) : (x &&& 3).toNat < 4 :=
+  Nat.lt_of_le_of_lt (by rw [UInt64.toNat_and]; exact Nat.and_le_right) (by decide)
+
 /-- `j·a + k·b` in one pass over the bits of both numbers, four at a time: the sixteen sums
 `u·a + v·b` for `u`, `v` from 0 to 3 are made first. -/
 def combine (j : Num) (a : Point) (k : Num) (b : Point) : Point := Id.run do
-  if j.size < 8 || k.size < 8 then
+  if h : j.size ≥ 8 ∧ k.size ≥ 8 then
+    -- table[4·u + v] = u·a + v·b
+    let a2 := double a
+    let a3 := add a2 a
+    let b2 := double b
+    let b3 := add b2 b
+    let table : Vector Point 16 := #v[infinity, b, b2, b3, a, add a b, add a b2, add a b3,
+      a2, add a2 b, add a2 b2, add a2 b3, a3, add a3 b, add a3 b2, add a3 b3]
+    let mut result := infinity
+    for s in [0:128] do
+      let i := 127 - s
+      have : i / 16 < j.size := by omega
+      have : i / 16 < k.size := by omega
+      result := double (double result)
+      let u := ((j[i / 16] >>> (2 * (i % 16)).toUInt64) &&& 3).toNat
+      let v := ((k[i / 16] >>> (2 * (i % 16)).toUInt64) &&& 3).toNat
+      have : u < 4 := below4 _
+      have : v < 4 := below4 _
+      have : 4 * u + v < 16 := by omega
+      if u != 0 || v != 0 then
+        result := add result table[4 * u + v]
+    return result
+  else
     return infinity
-  -- table[4·u + v] = u·a + v·b
-  let a2 := double a
-  let a3 := add a2 a
-  let b2 := double b
-  let b3 := add b2 b
-  let table : Array Point := #[infinity, b, b2, b3, a, add a b, add a b2, add a b3,
-    a2, add a2 b, add a2 b2, add a2 b3, a3, add a3 b, add a3 b2, add a3 b3]
-  let mut result := infinity
-  let mut i := 128
-  while i > 0 do
-    i := i - 1
-    result := double (double result)
-    let u := (j[i / 16]! >>> (2 * (i % 16)).toUInt64) &&& 3
-    let v := (k[i / 16]! >>> (2 * (i % 16)).toUInt64) &&& 3
-    if u != 0 || v != 0 then
-      result := add result table[(4 * u + v).toNat]!
-  return result
 
 /-- Thirty-two big-endian bytes at `o` as a number. -/
 def ofBytes (b : ByteArray) (o : Nat) : Num := Mont.ofBytes b o true
@@ -128,15 +136,20 @@ def recover (hash : ByteArray) (recovery : Nat) (signature : ByteArray) : ByteAr
   let mut x := r
   if recovery >= 2 then
     -- r + n must still be below p
-    let mut sum : Num := Array.emptyWithCapacity 9
-    let mut carry : UInt64 := 0
-    for i in [0:8] do
-      let t := r[i]! + n[i]! + carry
-      sum := sum.push (t &&& 0xFFFFFFFF)
-      carry := t >>> 32
-    if carry != 0 || atLeast sum p then
+    if h : r.size ≥ 8 ∧ n.size ≥ 8 then
+      let mut sum : Num := Array.emptyWithCapacity 9
+      let mut carry : UInt64 := 0
+      for hi : i in [0:8] do
+        have : i < r.size := by have : i < 8 := hi.upper; omega
+        have : i < n.size := by have : i < 8 := hi.upper; omega
+        let t := r[i] + n[i] + carry
+        sum := sum.push (t &&& 0xFFFFFFFF)
+        carry := t >>> 32
+      if carry != 0 || atLeast sum p then
+        return ByteArray.empty
+      x := sum
+    else
       return ByteArray.empty
-    x := sum
   let xm := fp.enter x
   let rhs := fadd (fmul (fmul xm xm) xm) (fp.enter #[7, 0, 0, 0, 0, 0, 0, 0])
   -- p is 3 modulo 4: a square root, if there is one, is the (p + 1)/4-th power

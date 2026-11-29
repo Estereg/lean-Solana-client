@@ -56,7 +56,7 @@ def onlyFlag (b : ByteArray) (flag : UInt8) : Bool := Id.run do
 /-- The 48 bytes at `o`, most significant first. -/
 def raw (b : ByteArray) (o : Nat) : Fp :=
   if o > b.size then zero -- (what the bytes past the end read as)
-  else #[be64 b (o + 40), be64 b (o + 32), be64 b (o + 24), be64 b (o + 16), be64 b (o + 8), be64 b o]
+  else #v[be64 b (o + 40), be64 b (o + 32), be64 b (o + 24), be64 b (o + 16), be64 b (o + 8), be64 b o]
 
 /-- A coordinate: the number at `o`, or on the twisted curve a pair, its second half at `o` and its first at
 `o2`; each must be below p. -/
@@ -94,7 +94,7 @@ def narrow (b : ByteArray) (twisted : Bool) : Option Point :=
   if b.size != (if twisted then 96 else 48) || flags &&& 0x80 == 0 then none
   else if flags &&& 0x40 != 0 then (if onlyFlag b 0xC0 then some Point.infinity else none)
   else
-    match coordinateAt (b.set! 0 (flags &&& 0x1F).toUInt8) 0 48 twisted with
+    match coordinateAt (if h : b.size > 0 then b.set 0 (flags &&& 0x1F).toUInt8 else b) 0 48 twisted with
     | none => none
     | some x =>
       match root (curveAt x twisted) twisted with
@@ -116,7 +116,7 @@ def littleBytes (a : Fp) : ByteArray := Id.run do
 /-- The point written in full, big-endian: the reverse of its numbers, last first, each least significant byte
 first. The point at infinity is its flag and zeros. -/
 def encode (a : Point) (twisted : Bool) : ByteArray :=
-  if a.isInfinity then (Fast.zeroed (if twisted then 192 else 96) 192).set! 0 0x40
+  if a.isInfinity then Fast.pushZeros ((ByteArray.emptyWithCapacity 192).push 0x40) (if twisted then 191 else 95)
   else
     let q := a.affine
     reverse (if twisted then littleBytes q.y.a ++ littleBytes q.y.b ++ littleBytes q.x.a ++ littleBytes q.x.b
@@ -126,15 +126,19 @@ def encode (a : Point) (twisted : Bool) : ByteArray :=
 def scalar (b : ByteArray) (little : Bool) : Option (Array UInt64) := Id.run do
   if b.size != 32 then
     return none
-  let mut words : Array UInt64 := Array.emptyWithCapacity 4
-  for k in [0:4] do
+  let mut words : Vector UInt64 4 := Vector.replicate 4 0
+  for h : k in [0:4] do
+    have : k < 4 := h.upper
     let mut w : UInt64 := 0
     for j in [0:8] do
       w := w ||| (Wire.u8 b (if little then 8 * k + j else 31 - 8 * k - j) <<< (8 * j).toUInt64)
-    words := words.push w
+    words := words.set k w
+  let n := orderWords
   for k in [0:4] do
-    if words[3 - k]! != order[3 - k]! then
-      return if words[3 - k]! < order[3 - k]! then some words else none
+    let i := 3 - k
+    have : i < 4 := by omega
+    if words[i] != n[i] then
+      return if words[i] < n[i] then some words.toArray else none
   return none
 
 /-- `sol_curve_validate_point`: is it a point of the group? -/
@@ -170,12 +174,10 @@ def groupOp (curve op : UInt64) (left right : ByteArray) : Option ByteArray :=
 pair its first half first, each number least significant byte first. Big-endian is all of it reversed. -/
 def gtBytes (f : Fp12) (little : Bool) : ByteArray := Id.run do
   let mut out := Fast.zeroed 576 576
-  let mut e := 0
-  for c in f do
-    if e < 6 then
-      let slot := if e % 2 == 0 then e / 2 else 3 + e / 2
-      out := (littleBytes c.a ++ littleBytes c.b).copySlice 0 out (96 * slot) 96
-    e := e + 1
+  for h : e in [0:6] do
+    have : e < 6 := h.upper
+    let slot := if e % 2 == 0 then e / 2 else 3 + e / 2
+    out := (littleBytes f[e].a ++ littleBytes f[e].b).copySlice 0 out (96 * slot) 96
   return if little then out else reverse out
 
 /-- `sol_curve_pairing_map`: the product of the pairings of `n` points of the plain curve (96 bytes each, in

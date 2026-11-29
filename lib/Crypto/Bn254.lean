@@ -64,7 +64,7 @@ def pow (x : Fq2) (e : Mont.Num) : Fq2 := Id.run do
   while i > 0 do
     i := i - 1
     result := mul result result
-    if (e[i / 32]! >>> (i % 32).toUInt64) &&& 1 == 1 then
+    if Mont.bit e i then
       result := mul result x
   return result
 end Fq2
@@ -132,6 +132,10 @@ def g1Scale (k : Mont.Num) (a : G1) : G1 := Id.run do
       result := g1Add result a
   return result
 
+/-- The top two bits of a number read from bytes (where flags go), and the number without them. -/
+def flagsOf (v : Fq) : UInt64 × Fq :=
+  if h : v.size ≥ 8 then (v[7]'(by omega) >>> 30, v.set 7 (v[7]'(by omega) &&& 0x3FFFFFFF) (by omega)) else (0, v)
+
 /-- A point from its 64 bytes (x then y, most significant byte first, or the reverse of each with `little`);
 all zeros is the point at infinity. `none` if the coordinates are out of range or not on the curve.
 
@@ -141,8 +145,7 @@ Programs do pass points with these bits set. -/
 def g1OfBytes (b : ByteArray) (o : Nat) (big : Bool) : Option G1 :=
   let x := Mont.ofBytes b o big
   let raw := Mont.ofBytes b (o + 32) big
-  let flags := raw[7]! >>> 30
-  let y := raw.set! 7 (raw[7]! &&& 0x3FFFFFFF)
+  let (flags, y) := flagsOf raw
   if Mont.isZero x && Mont.isZero raw then some g1Infinity
   else if flags == 3 || Mont.atLeast x p || Mont.atLeast y p then none
   else if flags == 1 then some g1Infinity
@@ -202,7 +205,7 @@ def g2Scale (k : Mont.Num) (a : G2) : G2 := Id.run do
   while i > 0 do
     i := i - 1
     result := g2Double result
-    if (k[i / 32]! >>> (i % 32).toUInt64) &&& 1 == 1 then
+    if Mont.bit k i then
       result := g2Add result a
   return result
 
@@ -237,7 +240,7 @@ def g2InSubgroup (a : G2) : Bool := Id.run do
         x := x3
         y := y3
         z := Fq2.add yz yz
-    if (order[i / 32]! >>> (i % 32).toUInt64) &&& 1 == 1 then
+    if Mont.bit order i then
       -- add the point itself (whose Z is 1)
       if z.isZero then
         x := a.x
@@ -269,21 +272,23 @@ def g2InSubgroup (a : G2) : Bool := Id.run do
 /-- A point of the twist from its 128 bytes, in Ethereum's order: for x and then for y, the `u` part first.
 `none` if out of range, off the curve, or not in the subgroup the pairing is defined on. -/
 def g2OfBytes (b : ByteArray) (o : Nat) (big checked : Bool) : Option G2 := Id.run do
-  let mut parts : Array Mont.Num := Array.emptyWithCapacity 4
+  let mut parts : Vector Fq 4 := Vector.replicate 4 Mont.zero
   let mut allZero := true
   -- the flags (see `g1OfBytes`) are the top bits of the `u` part of y
   let flagged := if big then 2 else 3
   let mut flags : UInt64 := 0
-  for i in [0:4] do
+  for h : i in [0:4] do
+    have : i < 4 := h.upper
     let mut v := Mont.ofBytes b (o + 32 * i) big
     if !(Mont.isZero v) then
       allZero := false
     if i == flagged then
-      flags := v[7]! >>> 30
-      v := v.set! 7 (v[7]! &&& 0x3FFFFFFF)
+      let (f, w) := flagsOf v
+      flags := f
+      v := w
     if Mont.atLeast v p then
       return none
-    parts := parts.push (fq.enter v)
+    parts := parts.set i (fq.enter v)
   if allZero then
     return some g2Infinity
   if flags == 3 then
@@ -291,8 +296,8 @@ def g2OfBytes (b : ByteArray) (o : Nat) (big checked : Bool) : Option G2 := Id.r
   if flags == 1 then
     return some g2Infinity
   -- most significant first: (x.u, x.1, y.u, y.1); least significant first: (x.1, x.u, y.1, y.u)
-  let x : Fq2 := if big then ⟨parts[1]!, parts[0]!⟩ else ⟨parts[0]!, parts[1]!⟩
-  let y : Fq2 := if big then ⟨parts[3]!, parts[2]!⟩ else ⟨parts[2]!, parts[3]!⟩
+  let x : Fq2 := if big then ⟨parts[1]'(by omega), parts[0]'(by omega)⟩ else ⟨parts[0]'(by omega), parts[1]'(by omega)⟩
+  let y : Fq2 := if big then ⟨parts[3]'(by omega), parts[2]'(by omega)⟩ else ⟨parts[2]'(by omega), parts[3]'(by omega)⟩
   if !(Fq2.same (Fq2.mul y y) (Fq2.add (Fq2.mul (Fq2.mul x x) x) twistB)) then
     return none
   let q : G2 := ⟨x, y, false⟩
@@ -310,69 +315,72 @@ def g2ToBytes (a : G2) (big : Bool) : ByteArray :=
 
 -- ---------------------------------- twelve numbers: polynomials in w, with w¹² = 18·w⁶ − 82
 
-/-- Twelve coefficients, of 1 to w¹¹. An operation that reads them by their place first asks that all
-twelve are there (they always are): then no read can fall outside. -/
-abbrev Fq12 := Array Fq
+/-- Twelve coefficients, of 1 to w¹¹. -/
+abbrev Fq12 := Vector Fq 12
 
-def one12 : Fq12 := #[one, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero]
+def one12 : Fq12 := #v[one, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero]
+def zero12 : Fq12 := Vector.replicate 12 Mont.zero
 
 def eighteen : Fq := small 18
 def eightyTwo : Fq := small 82
 def nine : Fq := small 9
 
 def mul12 (x y : Fq12) : Fq12 := Id.run do
-  if x.size < 12 || y.size < 12 then
-    return one12
-  let mut c : Array Fq := Array.replicate 23 Mont.zero
-  for i in [0:12] do
-    if !(Mont.isZero x[i]!) then
-      for j in [0:12] do
-        if !(Mont.isZero y[j]!) then
-          c := c.set! (i + j) (fadd c[i + j]! (fmul x[i]! y[j]!))
+  let mut c : Vector Fq 23 := Vector.replicate 23 Mont.zero
+  for hi : i in [0:12] do
+    have : i < 12 := hi.upper
+    if !(Mont.isZero x[i]) then
+      for hj : j in [0:12] do
+        have : j < 12 := hj.upper
+        have : i + j < 23 := by omega
+        if !(Mont.isZero y[j]) then
+          c := c.set (i + j) (fadd c[i + j] (fmul x[i] y[j]))
   -- w¹² = 18·w⁶ − 82, from the top down
-  let mut k := 23
-  while k > 12 do
-    k := k - 1
-    let top := c[k]!
+  for s in [0:11] do
+    let k := 22 - s
+    have : k < 23 := by omega
+    have : k - 6 < 23 := by omega
+    have : k - 12 < 23 := by omega
+    let top := c[k]
     if !(Mont.isZero top) then
-      c := c.set! (k - 6) (fadd c[k - 6]! (fmul top eighteen))
-      c := c.set! (k - 12) (fsub c[k - 12]! (fmul top eightyTwo))
-  let mut out : Fq12 := Array.emptyWithCapacity 12
-  for i in [0:12] do
-    out := out.push c[i]!
-  return out
+      c := c.set (k - 6) (fadd c[k - 6] (fmul top eighteen))
+      c := c.set (k - 12) (fsub c[k - 12] (fmul top eightyTwo))
+  return #v[c[0]'(by omega), c[1]'(by omega), c[2]'(by omega), c[3]'(by omega), c[4]'(by omega), c[5]'(by omega),
+    c[6]'(by omega), c[7]'(by omega), c[8]'(by omega), c[9]'(by omega), c[10]'(by omega), c[11]'(by omega)]
 
 def isOne12 (x : Fq12) : Bool := Id.run do
-  if x.size < 12 || !(Mont.same x[0]! one) then
+  if !(Mont.same (x[0]'(by omega)) one) then
     return false
-  for i in [1:12] do
-    if !(Mont.isZero x[i]!) then
+  for h : i in [1:12] do
+    have : i < 12 := h.upper
+    if !(Mont.isZero x[i]) then
       return false
   return true
 
 /-- Adds `z·wᵏ` to `x`, for a pair `z = a + b·u`: since `u = w⁶ − 9`, that is `(a − 9b)·wᵏ + b·wᵏ⁺⁶`. -/
 def addAt (x : Fq12) (k : Nat) (z : Fq2) : Fq12 :=
-  if x.size < k + 7 then x
-  else
-    let x1 := x.set! k (fadd x[k]! (fsub z.a (fmul nine z.b)))
-    x1.set! (k + 6) (fadd x1[k + 6]! z.b)
+  if h : k ≤ 5 then
+    have : k < 12 := by omega
+    have : k + 6 < 12 := by omega
+    let x1 := x.set k (fadd x[k] (fsub z.a (fmul nine z.b)))
+    x1.set (k + 6) (fadd x1[k + 6] z.b)
+  else x
 
 /-- The line through two points of the twist (the tangent, if they are the same), evaluated at a point of
 the curve `(px, py)`, as a number of the twelve-fold field. A point of the twist `(x, y)` stands for
 `(x·w², y·w³)` there, which is where the powers of `w` below come from. -/
 def line (a b : G2) (px py : Fq) : Fq12 := Id.run do
-  let zero12 : Fq12 := Array.replicate 12 Mont.zero
   let vertical := Fq2.same a.x b.x && !(Fq2.same a.y b.y)
   if vertical then
     -- px − x·w²
-    let x := zero12.set! 0 px
+    let x := zero12.set 0 px (by omega)
     return addAt x 2 (Fq2.neg a.x)
   let m := if Fq2.same a.x b.x then
       let xx := Fq2.mul a.x a.x
       Fq2.mul (Fq2.add (Fq2.add xx xx) xx) (Fq2.inv (Fq2.add a.y a.y))
     else Fq2.mul (Fq2.sub b.y a.y) (Fq2.inv (Fq2.sub b.x a.x))
   -- −py + (m·px)·w + (y − m·x)·w³
-  let x := zero12.set! 0 (fneg py)
+  let x := zero12.set 0 (fneg py) (by omega)
   return addAt (addAt x 1 (Fq2.scale m px)) 3 (Fq2.sub a.y (Fq2.mul m a.x))
 
 /-- (p − 1)/3 and (p − 1)/2: the powers of `ξ` by which the field's own symmetry moves a point of the twist. -/
@@ -434,97 +442,109 @@ def pow12 (x : Fq12) (e : Mont.Num) : Fq12 := Id.run do
     i := i - 1
     if started then
       result := mul12 result result
-    if (e[i / 32]! >>> (i % 32).toUInt64) &&& 1 == 1 then
+    if Mont.bit e i then
       result := if started then mul12 result x else x
       started := true
   return result
 
 /-- 1, s, s², ..., s¹¹. -/
-def powersOf (s : Fq12) : Array Fq12 := Id.run do
-  let mut out : Array Fq12 := Array.emptyWithCapacity 12
+def powersOf (s : Fq12) : Vector Fq12 12 := Id.run do
+  let mut out : Vector Fq12 12 := Vector.replicate 12 one12
   let mut power := one12
-  for _ in [0:12] do
-    out := out.push power
+  for h : i in [0:12] do
+    have : i < 12 := h.upper
+    out := out.set i power
     power := mul12 power s
   return out
 
 /-- The image of `x` under the symmetry that sends `w` to `s`, given the powers of `s`. -/
-def mapBy (powers : Array Fq12) (x : Fq12) : Fq12 := Id.run do
-  let mut out : Fq12 := Array.replicate 12 Mont.zero
-  if powers.size < 12 || x.size < 12 then
-    return out
-  for i in [0:12] do
-    let c := x[i]!
-    let column := powers[i]!
-    if !(Mont.isZero c) && column.size >= 12 then
-      for j in [0:12] do
-        if !(Mont.isZero column[j]!) then
-          out := out.set! j (fadd out[j]! (fmul c column[j]!))
+def mapBy (powers : Vector Fq12 12) (x : Fq12) : Fq12 := Id.run do
+  let mut out := zero12
+  for h : i in [0:12] do
+    have : i < 12 := h.upper
+    let c := x[i]
+    let column := powers[i]
+    if !(Mont.isZero c) then
+      for hj : j in [0:12] do
+        have : j < 12 := hj.upper
+        if !(Mont.isZero column[j]) then
+          out := out.set j (fadd out[j] (fmul c column[j]))
   return out
 
 /-- Where `w` goes when everything is raised to the power p, p² and p³ (as the powers of its image). -/
-def wToP : Fq12 := pow12 ((Array.replicate 12 Mont.zero).set! 1 one) p
-def frobenius1 : Array Fq12 := powersOf wToP
+def wToP : Fq12 := pow12 (zero12.set 1 one (by omega)) p
+def frobenius1 : Vector Fq12 12 := powersOf wToP
 def wToP2 : Fq12 := mapBy frobenius1 wToP
-def frobenius2 : Array Fq12 := powersOf wToP2
-def frobenius3 : Array Fq12 := powersOf (mapBy frobenius1 wToP2)
+def frobenius2 : Vector Fq12 12 := powersOf wToP2
+def frobenius3 : Vector Fq12 12 := powersOf (mapBy frobenius1 wToP2)
 
 /-- Raising to the power p⁶ sends `w` to `−w`: the odd coefficients change sign. -/
 def conj12 (x : Fq12) : Fq12 := Id.run do
-  if x.size < 12 then
-    return one12
-  let mut out : Fq12 := Array.emptyWithCapacity 12
-  for i in [0:12] do
-    out := out.push (if i % 2 == 1 then fneg x[i]! else x[i]!)
+  let mut out := x
+  for h : k in [0:6] do
+    have : 2 * k + 1 < 12 := by have : k < 6 := h.upper; omega
+    out := out.set (2 * k + 1) (fneg x[2 * k + 1])
   return out
 
 /-- `x` times `w`. -/
-def timesW (x : Fq12) : Fq12 := Id.run do
-  if x.size < 12 then
-    return one12
-  let top := x[11]!
-  let mut out : Fq12 := Array.emptyWithCapacity 12
-  out := out.push (fneg (fmul top eightyTwo))
-  for i in [0:11] do
-    out := out.push (if i == 5 then fadd x[i]! (fmul top eighteen) else x[i]!)
-  return out
+def timesW (x : Fq12) : Fq12 :=
+  let top := x[11]'(by omega)
+  #v[fneg (fmul top eightyTwo), x[0]'(by omega), x[1]'(by omega), x[2]'(by omega), x[3]'(by omega), x[4]'(by omega),
+    fadd (x[5]'(by omega)) (fmul top eighteen), x[6]'(by omega), x[7]'(by omega), x[8]'(by omega), x[9]'(by omega), x[10]'(by omega)]
 
 /-- 1/x, by solving `x·y = 1` for the twelve coefficients of `y` (twelve equations, by elimination).
 All zeros for `x = 0`. -/
 def inv12 (x : Fq12) : Fq12 := Id.run do
-  if x.size != 12 then
-    return one12
   -- 12 rows of 13 numbers: row i holds coefficient i of x, x·w, ..., x·w¹¹, and then of 1
-  let mut m : Array Fq := Array.replicate 156 Mont.zero
+  let mut m : Vector Fq 156 := Vector.replicate 156 Mont.zero
   let mut column := x
-  for j in [0:12] do
-    for i in [0:12] do
-      m := m.set! (13 * i + j) column[i]!
+  for hj : j in [0:12] do
+    have : j < 12 := hj.upper
+    for hi : i in [0:12] do
+      have : i < 12 := hi.upper
+      have : 13 * i + j < 156 := by omega
+      m := m.set (13 * i + j) column[i]
     column := timesW column
-  m := m.set! 12 one
-  for c in [0:12] do
-    let mut pivot := c
-    while pivot < 12 && Mont.isZero m[13 * pivot + c]! do
-      pivot := pivot + 1
-    if pivot >= 12 then
-      return Array.replicate 12 Mont.zero
-    if pivot != c then
-      for k in [0:13] do
-        let t := m[13 * c + k]!
-        m := m.set! (13 * c + k) m[13 * pivot + k]!
-        m := m.set! (13 * pivot + k) t
-    let scale := finv m[13 * c + c]!
-    for k in [c:13] do
-      m := m.set! (13 * c + k) (fmul m[13 * c + k]! scale)
-    for r in [0:12] do
-      let factor := m[13 * r + c]!
-      if r != c && !(Mont.isZero factor) then
-        for k in [c:13] do
-          m := m.set! (13 * r + k) (fsub m[13 * r + k]! (fmul factor m[13 * c + k]!))
-  let mut out : Fq12 := Array.emptyWithCapacity 12
-  for i in [0:12] do
-    out := out.push m[13 * i + 12]!
-  return out
+  m := m.set 12 one (by omega)
+  for hc : c in [0:12] do
+    have : c < 12 := hc.upper
+    -- the first row from `c` on with a number in column `c`
+    let mut pivot := 12
+    for hr : r in [c:12] do
+      have : r < 12 := hr.upper
+      have : 13 * r + c < 156 := by omega
+      if !(Mont.isZero m[13 * r + c]) then
+        pivot := r
+        break
+    if h : pivot < 12 then
+      if pivot != c then
+        for hk : k in [0:13] do
+          have : k < 13 := hk.upper
+          have : 13 * c + k < 156 := by omega
+          have : 13 * pivot + k < 156 := by omega
+          let t := m[13 * c + k]
+          m := m.set (13 * c + k) m[13 * pivot + k]
+          m := m.set (13 * pivot + k) t
+      have : 13 * c + c < 156 := by omega
+      let scale := finv m[13 * c + c]
+      for hk : k in [c:13] do
+        have : k < 13 := hk.upper
+        have : 13 * c + k < 156 := by omega
+        m := m.set (13 * c + k) (fmul m[13 * c + k] scale)
+      for hr : r in [0:12] do
+        have : r < 12 := hr.upper
+        have : 13 * r + c < 156 := by omega
+        let factor := m[13 * r + c]
+        if r != c && !(Mont.isZero factor) then
+          for hk : k in [c:13] do
+            have : k < 13 := hk.upper
+            have : 13 * r + k < 156 := by omega
+            have : 13 * c + k < 156 := by omega
+            m := m.set (13 * r + k) (fsub m[13 * r + k] (fmul factor m[13 * c + k]))
+    else
+      return zero12
+  return #v[m[12]'(by omega), m[25]'(by omega), m[38]'(by omega), m[51]'(by omega), m[64]'(by omega), m[77]'(by omega),
+    m[90]'(by omega), m[103]'(by omega), m[116]'(by omega), m[129]'(by omega), m[142]'(by omega), m[155]'(by omega)]
 
 /-- `x` to the power of the curve's parameter, 4965661367192848881. -/
 def powParameter (x : Fq12) : Fq12 := pow12 x #[0x4A6909F1, 0x44E992B4, 0, 0, 0, 0, 0, 0]
@@ -560,96 +580,114 @@ def finalPower (x : Fq12) : Fq12 :=
 one's inverse recovered from it). Empty if one of them is zero. -/
 def invertAll (xs : Array Fq2) : Array Fq2 := Id.run do
   -- a pair's inverse is its conjugate over its norm, a plain number: those are what gets inverted
-  let mut norms : Array Fq := Array.emptyWithCapacity xs.size
-  let mut running : Array Fq := Array.emptyWithCapacity xs.size
+  let mut norms : Vector Fq xs.size := Vector.replicate xs.size Mont.zero
+  let mut running : Vector Fq xs.size := Vector.replicate xs.size Mont.zero
   let mut product := one
-  for x in xs do
+  for h : k in [0:xs.size] do
+    have : k < xs.size := h.upper
+    let x := xs[k]
     let norm := fadd (fmul x.a x.a) (fmul x.b x.b)
     if Mont.isZero norm then
       return Array.emptyWithCapacity 0
-    norms := norms.push norm
-    running := running.push product
+    norms := norms.set k norm
+    running := running.set k product
     product := fmul product norm
   let mut inverse := finv product
-  let mut out : Array Fq2 := Array.replicate xs.size Fq2.zero
-  let mut k := xs.size
-  while k > 0 do
-    k := k - 1
-    let normInverse := fmul inverse running[k]!
-    inverse := fmul inverse norms[k]!
-    out := out.set! k ⟨fmul xs[k]!.a normInverse, fneg (fmul xs[k]!.b normInverse)⟩
-  return out
+  let mut out : Vector Fq2 xs.size := Vector.replicate xs.size Fq2.zero
+  for h : s in [0:xs.size] do
+    have : s < xs.size := h.upper
+    let k := xs.size - 1 - s
+    have : k < xs.size := by omega
+    let normInverse := fmul inverse running[k]
+    inverse := fmul inverse norms[k]
+    out := out.set k ⟨fmul xs[k].a normInverse, fneg (fmul xs[k].b normInverse)⟩
+  return out.toArray
 
 /-- The line of slope `m` through the point `(x, y)` of the twist, evaluated at `(px, py)` (see `line`). -/
 def lineOfSlope (m x y : Fq2) (px py : Fq) : Fq12 :=
-  let zero12 : Fq12 := Array.replicate 12 Mont.zero
-  addAt (addAt (zero12.set! 0 (fneg py)) 1 (Fq2.scale m px)) 3 (Fq2.sub y (Fq2.mul m x))
+  addAt (addAt (zero12.set 0 (fneg py) (by omega)) 1 (Fq2.scale m px)) 3 (Fq2.sub y (Fq2.mul m x))
 
 /-- One step of the loop for every pair at once: multiplies `f` by each pair's line through its running
 point `ts[k]` and `others[k]` (the tangent, with `tangent`), and moves each running point along its
 line. The slopes need a division each; they are all had from one (`invertAll`). Returns nothing new
 if some line is vertical, which the caller then does the slow way. -/
 def stepAll (f : Fq12) (ts others : Array G2) (pxs pys : Array Fq) (tangent : Bool) : Fq12 × Array G2 := Id.run do
-  if others.size < ts.size || pxs.size < ts.size || pys.size < ts.size then
-    return (f, Array.emptyWithCapacity 0)
-  let mut bottoms : Array Fq2 := Array.emptyWithCapacity ts.size
-  for k in [0:ts.size] do
-    bottoms := bottoms.push (if tangent then Fq2.add ts[k]!.y ts[k]!.y else Fq2.sub others[k]!.x ts[k]!.x)
-  let inverses := invertAll bottoms
-  if inverses.size != ts.size then
-    return (f, Array.emptyWithCapacity 0)
-  let mut g := f
-  let mut next : Array G2 := Array.emptyWithCapacity ts.size
-  for k in [0:ts.size] do
-    let t := ts[k]!
-    let o := others[k]!
-    let top := if tangent then
-        let xx := Fq2.mul t.x t.x
-        Fq2.add (Fq2.add xx xx) xx
-      else Fq2.sub o.y t.y
-    let m := Fq2.mul top inverses[k]!
-    g := mul12 g (lineOfSlope m t.x t.y pxs[k]! pys[k]!)
-    let x3 := Fq2.sub (Fq2.sub (Fq2.mul m m) t.x) (if tangent then t.x else o.x)
-    next := next.push ⟨x3, Fq2.sub (Fq2.mul m (Fq2.sub t.x x3)) t.y, false⟩
-  return (g, next)
+  if h : ts.size ≤ others.size ∧ ts.size ≤ pxs.size ∧ ts.size ≤ pys.size then
+    let mut bottoms : Array Fq2 := Array.emptyWithCapacity ts.size
+    for hk : k in [0:ts.size] do
+      have : k < ts.size := hk.upper
+      have : k < others.size := by omega
+      bottoms := bottoms.push (if tangent then Fq2.add ts[k].y ts[k].y else Fq2.sub others[k].x ts[k].x)
+    let inverses := invertAll bottoms
+    if hi : inverses.size = ts.size then
+      let mut g := f
+      let mut next : Array G2 := Array.emptyWithCapacity ts.size
+      for hk : k in [0:ts.size] do
+        have : k < ts.size := hk.upper
+        have : k < others.size := by omega
+        have : k < pxs.size := by omega
+        have : k < pys.size := by omega
+        have : k < inverses.size := by omega
+        let t := ts[k]
+        let o := others[k]
+        let top := if tangent then
+            let xx := Fq2.mul t.x t.x
+            Fq2.add (Fq2.add xx xx) xx
+          else Fq2.sub o.y t.y
+        let m := Fq2.mul top inverses[k]
+        g := mul12 g (lineOfSlope m t.x t.y pxs[k] pys[k])
+        let x3 := Fq2.sub (Fq2.sub (Fq2.mul m m) t.x) (if tangent then t.x else o.x)
+        next := next.push ⟨x3, Fq2.sub (Fq2.mul m (Fq2.sub t.x x3)) t.y, false⟩
+      return (g, next)
+  return (f, Array.emptyWithCapacity 0)
+
+/-- The loops of the pairs one by one. -/
+def millerEach (qs : Array G2) (pxs pys : Array Fq) (h : qs.size ≤ pxs.size ∧ qs.size ≤ pys.size) : Fq12 := Id.run do
+  let mut f := one12
+  for hk : k in [0:qs.size] do
+    have : k < qs.size := hk.upper
+    have : k < pxs.size := by omega
+    have : k < pys.size := by omega
+    f := mul12 f (miller qs[k] pxs[k] pys[k])
+  return f
 
 /-- The loops of all the pairs, run together: `f` is squared once per step for all of them. -/
 def millerAll (qs : Array G2) (pxs pys : Array Fq) : Fq12 := Id.run do
-  if pxs.size < qs.size || pys.size < qs.size then
-    return one12
-  let count : UInt64 := 0x9D797039BE763BA8
-  let mut f := one12
-  let mut ts := qs
-  let mut i := 64
-  while i > 0 do
-    i := i - 1
-    f := mul12 f f
-    let (g, doubled) := stepAll f ts ts pxs pys true
-    if doubled.size != ts.size then
-      -- (a point with y = 0: not one that passed the subgroup check; the pairs one by one, then)
-      let mut slow := one12
-      for k in [0:qs.size] do
-        slow := mul12 slow (miller qs[k]! pxs[k]! pys[k]!)
-      return slow
-    f := g
-    ts := doubled
-    if (count >>> i.toUInt64) &&& 1 == 1 then
-      let (g, added) := stepAll f ts qs pxs pys false
-      if added.size != ts.size then
-        let mut slow := one12
-        for k in [0:qs.size] do
-          slow := mul12 slow (miller qs[k]! pxs[k]! pys[k]!)
-        return slow
+  if h : qs.size ≤ pxs.size ∧ qs.size ≤ pys.size then
+    let count : UInt64 := 0x9D797039BE763BA8
+    let mut f := one12
+    let mut ts := qs
+    let mut i := 64
+    while i > 0 do
+      i := i - 1
+      f := mul12 f f
+      let (g, doubled) := stepAll f ts ts pxs pys true
+      if doubled.size != ts.size then
+        -- (a point with y = 0: not one that passed the subgroup check; the pairs one by one, then)
+        return millerEach qs pxs pys h
       f := g
-      ts := added
-  -- the two closing steps, with each point moved by the field's symmetry once and twice
-  for k in [0:qs.size] do
-    let q := qs[k]!
-    let q1 : G2 := ⟨Fq2.mul (Fq2.conj q.x) twistX, Fq2.mul (Fq2.conj q.y) twistY, false⟩
-    let q2 : G2 := ⟨Fq2.mul q.x (Fq2.mul twistX (Fq2.conj twistX)), q.y, false⟩
-    f := mul12 f (line ts[k]! q1 pxs[k]! pys[k]!)
-    f := mul12 f (line (g2Add ts[k]! q1) q2 pxs[k]! pys[k]!)
-  return f
+      ts := doubled
+      if (count >>> i.toUInt64) &&& 1 == 1 then
+        let (g, added) := stepAll f ts qs pxs pys false
+        if added.size != ts.size then
+          return millerEach qs pxs pys h
+        f := g
+        ts := added
+    -- the two closing steps, with each point moved by the field's symmetry once and twice
+    if ht : qs.size ≤ ts.size then
+      for hk : k in [0:qs.size] do
+        have : k < qs.size := hk.upper
+        have : k < ts.size := by omega
+        have : k < pxs.size := by omega
+        have : k < pys.size := by omega
+        let q := qs[k]
+        let q1 : G2 := ⟨Fq2.mul (Fq2.conj q.x) twistX, Fq2.mul (Fq2.conj q.y) twistY, false⟩
+        let q2 : G2 := ⟨Fq2.mul q.x (Fq2.mul twistX (Fq2.conj twistX)), q.y, false⟩
+        f := mul12 f (line ts[k] q1 pxs[k] pys[k])
+        f := mul12 f (line (g2Add ts[k] q1) q2 pxs[k] pys[k])
+    return f
+  else
+    return one12
 
 /-- Is the product of the pairings of these pairs 1? `input` is pairs of a point of the curve (64 bytes)
 and a point of the twist (128 bytes). Returns 1 or 0, or 2 if a point is not valid. -/
@@ -712,7 +750,7 @@ def isLarger2 (y : Fq2) : Bool :=
 else, in Montgomery form. -/
 def fieldOf (b : ByteArray) (o : Nat) (skip : Bool) : Option Fq :=
   let raw := Mont.ofBytes b o true
-  let v := if skip then raw.set! 7 (raw[7]! &&& 0x3FFFFFFF) else raw
+  let v := if skip then (flagsOf raw).2 else raw
   if Mont.atLeast v p then none else some (fq.enter v)
 
 def bytesOf (a : Fq) : ByteArray := Mont.toBytes (fq.leave a) true
@@ -748,30 +786,31 @@ def convert (op : Nat) (input : ByteArray) : ByteArray := Id.run do
   if flags == 3 then
     return ByteArray.empty
   -- (the input holds at most four)
-  let mut numbers : Array Fq := Array.replicate 4 Mont.zero
-  for i in [0:4] do
+  let mut numbers : Vector Fq 4 := Vector.replicate 4 Mont.zero
+  for h : i in [0:4] do
+    have : i < 4 := h.upper
     if 32 * i < input.size then
       match fieldOf input (32 * i) (32 * i == flagAt) with
       | none => return ByteArray.empty
-      | some v => numbers := numbers.set! i v
+      | some v => numbers := numbers.set i v
   if pack then
     if flags == 1 then
-      return (zeroBytes part).set! 0 0x40
-    let larger := if wide then isLarger2 ⟨numbers[3]!, numbers[2]!⟩ else isLarger numbers[1]!
+      return Fast.pushZeros (ByteArray.empty.push 0x40) (part - 1)
+    let larger := if wide then isLarger2 ⟨numbers[3]'(by omega), numbers[2]'(by omega)⟩ else isLarger (numbers[1]'(by omega))
     let out := input.extract 0 part
-    return out.set! 0 (out[0]! ||| (if larger then 0x80 else 0))
+    return if h : out.size > 0 then out.set 0 (out[0]'(by omega) ||| (if larger then 0x80 else 0)) else out
   else
     if flags == 1 then
       return zeroBytes (2 * part)
     if wide then
-      let x : Fq2 := ⟨numbers[1]!, numbers[0]!⟩
+      let x : Fq2 := ⟨numbers[1]'(by omega), numbers[0]'(by omega)⟩
       match sqrt2 (Fq2.add (Fq2.mul (Fq2.mul x x) x) twistB) with
       | none => return ByteArray.empty
       | some root =>
         let y := if isLarger2 root == (flags == 2) then root else Fq2.neg root
         return bytesOf x.b ++ bytesOf x.a ++ bytesOf y.b ++ bytesOf y.a
     else
-      let x := numbers[0]!
+      let x := numbers[0]'(by omega)
       match fsqrt (fadd (fmul (fmul x x) x) three) with
       | none => return ByteArray.empty
       | some root =>

@@ -21,82 +21,114 @@ the field is built on the polynomial x⁸ + x⁴ + x³ + x² + 1 with generator 
 
 namespace ReedSolomon
 
+theorem byte_lt (x : UInt8) : x.toNat < 256 := x.toNat_lt
+
 /-- `expTable[i]` is 2 to the power `i`, for `i` up to 509 so that two logarithms can be added without
 reducing (and zero above, where no sum of two reaches). -/
-def expTable : ByteArray := Id.run do
-  let mut t := Fast.zeroed 512 512
+def expTable : Vector UInt8 512 := Id.run do
+  let mut t : Vector UInt8 512 := Vector.replicate 512 0
   let mut x : UInt8 := 1
-  for i in [0:255] do
-    t := t.set! i x
-    t := t.set! (i + 255) x
+  for h : i in [0:255] do
+    have : i < 512 := by have : i < 255 := h.upper; omega
+    have : i + 255 < 512 := by have : i < 255 := h.upper; omega
+    t := t.set i x
+    t := t.set (i + 255) x
     x := (x <<< 1) ^^^ (if x >= 128 then 29 else 0)
   return t
 
 /-- `logTable[x]` is the power of 2 that gives `x`. -/
-def logTable : ByteArray := Id.run do
-  let mut t := Fast.zeroed 256 256
-  for i in [0:255] do
-    t := t.set! expTable[i]!.toNat i.toUInt8
+def logTable : Vector UInt8 256 := Id.run do
+  let mut t : Vector UInt8 256 := Vector.replicate 256 0
+  for h : i in [0:255] do
+    have : i < 512 := by have : i < 255 := h.upper; omega
+    t := t.set expTable[i].toNat i.toUInt8 (byte_lt _)
   return t
 
-def mul (a b : UInt8) : UInt8 :=
-  if a == 0 || b == 0 then 0 else expTable[logTable[a.toNat]!.toNat + logTable[b.toNat]!.toNat]!
+@[inline] def log (a : UInt8) : Nat := (logTable[a.toNat]'(byte_lt a)).toNat
 
-def inv (a : UInt8) : UInt8 := expTable[255 - logTable[a.toNat]!.toNat]!
+theorem log_lt (a : UInt8) : log a < 256 := byte_lt _
+
+def mul (a b : UInt8) : UInt8 :=
+  if a == 0 || b == 0 then 0 else expTable[log a + log b]'(by have := log_lt a; have := log_lt b; omega)
+
+def inv (a : UInt8) : UInt8 := expTable[255 - log a]'(by omega)
 
 def pow (a : UInt8) (n : Nat) : UInt8 :=
-  if n == 0 then 1 else if a == 0 then 0 else expTable[(logTable[a.toNat]!.toNat * (n % 255)) % 255]!
+  if n == 0 then 1 else if a == 0 then 0 else expTable[(log a * (n % 255)) % 255]'(by omega)
 
 /-! A matrix is an array of its rows. -/
 
 /-- Entry `(r, c)` of a matrix (zero where there is none). -/
 def entry (m : Array ByteArray) (r c : Nat) : UInt8 :=
-  if r < m.size then (Fast.byte m[r]! c).toUInt8 else 0
+  if h : r < m.size then (Fast.byte m[r] c).toUInt8 else 0
 
-/-- A row times `f`. -/
-def scaleRow (row : ByteArray) (f : UInt8) : ByteArray := Id.run do
+/-- A row of `w` times `f`. -/
+def scaleRow (w : Nat) (row : Vector UInt8 w) (f : UInt8) : Vector UInt8 w := Id.run do
   let mut out := row
-  for c in [0:row.size] do
-    out := out.set! c (mul out[c]! f)
+  for h : c in [0:w] do
+    have : c < w := h.upper
+    out := out.set c (mul out[c] f)
   return out
 
-/-- `row` plus `f` times `other` (a row as long). -/
-def addRow (row other : ByteArray) (f : UInt8) : ByteArray := Id.run do
-  if other.size < row.size then
-    return row
+/-- `row` plus `f` times `other`. -/
+def addRow (w : Nat) (row other : Vector UInt8 w) (f : UInt8) : Vector UInt8 w := Id.run do
   let mut out := row
-  for c in [0:row.size] do
-    out := out.set! c (out[c]! ^^^ mul f other[c]!)
+  for h : c in [0:w] do
+    have : c < w := h.upper
+    out := out.set c (out[c] ^^^ mul f other[c])
   return out
 
 /-- The inverse of a square matrix. Empty if it has none. -/
 def invert (m : Array ByteArray) : Array ByteArray := Id.run do
   let n := m.size
-  -- Gauss–Jordan on [m | identity]
-  let mut a : Array ByteArray := Array.emptyWithCapacity n
-  for r in [0:n] do
-    let row := m[r]!
-    if row.size != n then
+  -- Gauss–Jordan on [m | identity], in rows of 2n
+  let mut a : Vector (Vector UInt8 (2 * n)) n := Vector.replicate n (Vector.replicate (2 * n) 0)
+  for hr : r in [0:n] do
+    have : r < n := hr.upper
+    have : r < m.size := by omega
+    have : n + r < 2 * n := by omega
+    let row := m[r]
+    if h : row.size = n then
+      let mut wide : Vector UInt8 (2 * n) := Vector.replicate (2 * n) 0
+      for hc : c in [0:n] do
+        have : c < n := hc.upper
+        have : c < 2 * n := by omega
+        have : c < row.size := by omega
+        wide := wide.set c row[c]
+      a := a.set r (wide.set (n + r) 1)
+    else
       return Array.emptyWithCapacity 0
-    a := a.push ((row ++ Fast.zeroed n n).set! (n + r) 1)
-  for col in [0:n] do
+  for hc : col in [0:n] do
+    have : col < n := hc.upper
+    have : col < 2 * n := by omega
     -- find a row with a non-zero entry in this column and bring it up
-    let mut pivot := col
-    while pivot < n && entry a pivot col == 0 do
-      pivot := pivot + 1
-    if pivot >= n then
+    let mut pivot := n
+    for hr : r in [col:n] do
+      have : r < n := hr.upper
+      if a[r][col] != 0 then
+        pivot := r
+        break
+    if hp : pivot < n then
+      let top := a[pivot]
+      a := (a.set pivot a[col]).set col top
+      let row := scaleRow (2 * n) top (inv top[col])
+      a := a.set col row
+      for hr : r in [0:n] do
+        have : r < n := hr.upper
+        let f := a[r][col]
+        if r != col && f != 0 then
+          a := a.set r (addRow (2 * n) a[r] row f)
+    else
       return Array.emptyWithCapacity 0
-    let top := a[pivot]!
-    a := (a.set! pivot a[col]!).set! col top
-    let row := scaleRow top (inv (entry a col col))
-    a := a.set! col row
-    for r in [0:n] do
-      let f := entry a r col
-      if r != col && f != 0 then
-        a := a.set! r (addRow a[r]! row f)
+  -- the right half
   let mut out : Array ByteArray := Array.emptyWithCapacity n
-  for r in [0:n] do
-    out := out.push (a[r]!.extract n (2 * n))
+  for hr : r in [0:n] do
+    have : r < n := hr.upper
+    let mut b := ByteArray.emptyWithCapacity n
+    for hc : c in [n:2 * n] do
+      have : c < 2 * n := hc.upper
+      b := b.push a[r][c]
+    out := out.push b
   return out
 
 /-- The `total` × `data` encoding matrix: the identity on top, the coding rows below. -/
@@ -119,27 +151,44 @@ def matrix (data total : Nat) : Array ByteArray := Id.run do
     m := m.push row
   return m
 
-/-- Adds `coefficient` × `piece` into `acc`, byte by byte. The products of the
+/-- Adds `coefficient` × `piece` into `sum` (`n` bytes), byte by byte. The products of the
 coefficient with all 256 byte values are tabulated first, so each byte costs one lookup. -/
-def accumulate (acc piece : ByteArray) (coefficient : UInt8) : ByteArray := Id.run do
-  if coefficient == 0 || acc.size < piece.size then
-    return acc
-  let shift := logTable[coefficient.toNat]!.toNat
-  let mut products := (ByteArray.emptyWithCapacity 256).push 0
-  for x in [1:256] do
-    products := products.push expTable[shift + logTable[x]!.toNat]!
-  let mut out := acc
-  for i in [0:piece.size] do
-    out := out.set! i (out[i]! ^^^ products[piece[i]!.toNat]!)
-  return out
+def accumulate (n : Nat) (sum : Vector UInt8 n) (piece : ByteArray) (coefficient : UInt8) : Vector UInt8 n := Id.run do
+  if coefficient == 0 then
+    return sum
+  if h : piece.size ≤ n then
+    let shift := log coefficient
+    have : shift < 256 := log_lt coefficient
+    let logs := logTable
+    let exps := expTable
+    let mut products : Vector UInt8 256 := Vector.replicate 256 0
+    for hx : x in [1:256] do
+      have : x < 256 := hx.upper
+      let l := logs[x].toNat
+      have : shift + l < 512 := by have : l < 256 := byte_lt _; omega
+      products := products.set x exps[shift + l]
+    let mut out := sum
+    for hi : i in [0:piece.size] do
+      have : i < piece.size := hi.upper
+      have : i < n := by omega
+      out := out.set i (out[i] ^^^ products[piece[i].toNat]'(byte_lt _))
+    return out
+  else
+    return sum
 
-/-- `acc` plus the pieces, each times its byte of `row`. -/
-def combine (row : ByteArray) (pieces : Array ByteArray) (acc : ByteArray) : ByteArray := Id.run do
-  if pieces.size < row.size then
-    return acc
-  let mut out := acc
-  for k in [0:row.size] do
-    out := accumulate out pieces[k]! row[k]!
+/-- The pieces, each times its byte of `row`, added up: `size` bytes. (The sum is a vector of that
+length until it is complete.) -/
+def combine (row : ByteArray) (pieces : Array ByteArray) (size : Nat) : ByteArray := Id.run do
+  let mut sum : Vector UInt8 size := Vector.replicate size 0
+  if h : row.size ≤ pieces.size then
+    for hk : k in [0:row.size] do
+      have : k < row.size := hk.upper
+      have : k < pieces.size := by omega
+      sum := accumulate size sum pieces[k] row[k]
+  let mut out := ByteArray.emptyWithCapacity size
+  for h : i in [0:size] do
+    have : i < size := h.upper
+    out := out.push sum[i]
   return out
 
 /-- The matrix for Solana's sets of 32 data and 32 coding shreds, computed once. -/
@@ -151,31 +200,41 @@ all `total` pieces, or an empty array if fewer than `data` are present.
 With `coding` unset only the data pieces are filled in. -/
 def reconstruct (data total : Nat) (pieces : Array ByteArray) (coding : Bool) : Array ByteArray := Id.run do
   let m := if data == 32 && total == 64 then matrix3264 else matrix data total
-  if data == 0 || data > total || m.size < total || pieces.size < total then
+  if h : data > 0 ∧ data ≤ total ∧ total ≤ m.size ∧ total ≤ pieces.size then
+    -- the first `data` pieces there are, and the rows of the matrix that made them
+    let mut found : Array ByteArray := Array.emptyWithCapacity data
+    let mut rows : Array ByteArray := Array.emptyWithCapacity data
+    let mut size := 0
+    for hi : i in [0:total] do
+      have : i < total := hi.upper
+      have : i < pieces.size := by omega
+      have : i < m.size := by omega
+      if pieces[i].size != 0 && found.size < data then
+        found := found.push pieces[i]
+        rows := rows.push m[i]
+        size := pieces[i].size
+    if found.size < data then
+      return Array.emptyWithCapacity 0
+    -- those rows, inverted, give the data back
+    let decode := invert rows
+    if hd : data ≤ decode.size then
+      let mut out : Vector ByteArray pieces.size := ⟨pieces, rfl⟩
+      for hj : j in [0:data] do
+        have : j < data := hj.upper
+        have : j < pieces.size := by omega
+        have : j < decode.size := by omega
+        if out[j].size == 0 then
+          out := out.set j (combine decode[j] found size)
+      for hj : j in [data:total] do
+        have : j < total := hj.upper
+        have : j < pieces.size := by omega
+        have : j < m.size := by omega
+        if coding && out[j].size == 0 then
+          out := out.set j (combine m[j] out.toArray size)
+      return out.toArray
+    else
+      return Array.emptyWithCapacity 0
+  else
     return Array.emptyWithCapacity 0
-  -- the first `data` pieces there are, and the rows of the matrix that made them
-  let mut found : Array ByteArray := Array.emptyWithCapacity data
-  let mut rows : Array ByteArray := Array.emptyWithCapacity data
-  let mut size := 0
-  for i in [0:total] do
-    if pieces[i]!.size != 0 && found.size < data then
-      found := found.push pieces[i]!
-      rows := rows.push m[i]!
-      size := pieces[i]!.size
-  if found.size < data then
-    return Array.emptyWithCapacity 0
-  -- those rows, inverted, give the data back
-  let decode := invert rows
-  if decode.size < data then
-    return Array.emptyWithCapacity 0
-  let zero := Fast.zeroed size size
-  let mut out := pieces
-  for j in [0:data] do
-    if out[j]!.size == 0 then
-      out := out.set! j (combine decode[j]! found zero)
-  for j in [data:total] do
-    if coding && out[j]!.size == 0 then
-      out := out.set! j (combine m[j]! out zero)
-  return out
 
 end ReedSolomon
