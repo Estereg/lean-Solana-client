@@ -1,3 +1,4 @@
+import Rt
 import Solana.Sbpf
 import Encoding.Hex
 
@@ -209,3 +210,27 @@ def main : IO Unit := do
   let p := Sbpf.parse image
   let (code, starts) := Jit.compile p.code p.syscalls p.calls p.count p.entry (p.version == 3) p.textAddr p.roRegion
   IO.println s!"counter.so: {p.count} instructions, {code.size} bytes, {Hex.encode (Sha256.hash code)}, blocks {Hex.encode (Sha256.hash starts)}"
+  -- A process-wide budget counts whole mappings, not just the bytes emitted by the translator.
+  -- The official Lean interpreter never allocates executable memory.
+  let mut accounted := true
+  let mut limited := true
+  let mut same := true
+  if Fast.compiled then
+    let before ← Rt.codeMemory
+    Rt.setCodeBudget (before + 8192)
+    let bytes := Sbpf.zeros ByteArray.empty 4097
+    let loaded := Fast.codeLoad bytes
+    let after ← Rt.codeMemory
+    accounted := loaded != 0 && after == before + 8192
+    let refused := Fast.codeLoad (ByteArray.empty.push 0)
+    limited := refused == 0 && (← Rt.codeMemory) == after
+    -- A normal sBPF program still runs with the interpreter when the budget is full.
+    let fallback := Sbpf.load (wrap (randomProgram 10 32))
+    let m := (Sbpf.Machine.create clock 700).add programId fallback
+    let actual := Sbpf.process m accounts programId metas ByteArray.empty
+    let reference := Sbpf.process { m with interpret := true } accounts programId metas ByteArray.empty
+    same := fallback.native == 0 && Sbpf.outcome actual == Sbpf.outcome reference && actual.units == reference.units && actual.accounts[0]!.data == reference.accounts[0]!.data
+    Rt.setCodeBudget 0
+    let disabled := Fast.codeLoad (ByteArray.empty.push 0)
+    limited := limited && disabled == 0 && (← Rt.codeMemory) == after
+  IO.println s!"JIT budget: whole pages counted {accounted}, further mappings refused {limited}, interpreter fallback agrees {same}"

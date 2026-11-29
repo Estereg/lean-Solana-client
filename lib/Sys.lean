@@ -442,15 +442,13 @@ def unlink (path : String) : IO Unit := do
   let _ ← syscall 87 (p + 24) 0 0 0 0 0
   pure ()
 
-/-- Waits until what was written to a file is on the disk. -/
-def sync (fd : UInt64) : IO Unit := do
-  let _ ← syscall 74 fd 0 0 0 0 0
-  pure ()
+/-- Waits until what was written to a file is on the disk. False on failure. -/
+def sync (fd : UInt64) : IO Bool := do
+  return !(isErr (← syscall 74 fd 0 0 0 0 0))
 
-/-- Cuts a file to `length` bytes. -/
-def truncate (fd length : UInt64) : IO Unit := do
-  let _ ← syscall 77 fd length 0 0 0 0
-  pure ()
+/-- Cuts a file to `length` bytes. False on failure. -/
+def truncate (fd length : UInt64) : IO Bool := do
+  return !(isErr (← syscall 77 fd length 0 0 0 0))
 
 /-- Bytes free for an ordinary user on the filesystem holding `path`; 0 if that cannot be told. -/
 def freeSpace (path : String) : IO UInt64 := do

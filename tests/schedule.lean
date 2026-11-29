@@ -113,3 +113,11 @@ def main : IO Unit := do
   -- the same validator and stake listed twice counts once; a validator with nothing is never drawn
   let twice := #[voterOf 1 50, voterOf 2 70, voterOf 1 50]
   IO.println s!"listed twice: {(LeaderSchedule.sorted twice).size} validators; nobody staked: {(LeaderSchedule.draw #[voterOf 1 0] 5 8 4).size} slots drawn"
+
+  -- Keep the complete table encoding unchanged, including duplicate voters and fee collectors.
+  let a := { voterOf 1 50 with node := (voterOf 3 0).vote, collector := (voterOf 4 0).vote }
+  let b := { voterOf 2 70 with node := (voterOf 5 0).vote }
+  let manifest := { Snapshot.Manifest.failed "" with slotsPerEpoch := 16, epochStakes := #[⟨42, 120, #[a, b, a]⟩, ⟨43, 0, #[voterOf 9 0]⟩] }
+  for what in [0:3] do
+    let table := LeaderSchedule.table manifest what
+    IO.println s!"table {what}: {table.size} {Base58.encode (Sha256.hash table)}"
