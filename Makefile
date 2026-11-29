@@ -50,8 +50,8 @@ from-c: build/leanc-c
 # depend on anything is its output. Compile the client with the seed and with
 # a compiler built here from C, and require identical bytes.
 verify-seed: build/leanc-c
-	build/leanc-c $(INCLUDE) -o build/leansol.from-c client/Main.lean
-	$(SEED) $(INCLUDE) -o build/leansol.from-seed client/Main.lean
+	build/leanc-c --whole $(PROVEN) $(INCLUDE) -o build/leansol.from-c client/Main.lean
+	$(SEED) --whole $(PROVEN) $(INCLUDE) -o build/leansol.from-seed client/Main.lean
 	cmp build/leansol.from-c build/leansol.from-seed
 	@echo "seed and source agree: identical client binary ($$(sha256sum < build/leansol.from-seed | cut -c1-16)...)"
 
