@@ -209,7 +209,7 @@ def frameSafe (code : Array UInt64) : Bool := Id.run do
 
 /-- Where the call instruction `word` at `pc` goes, for a call that names its target. -/
 def callTarget (word : UInt64) (pc : Nat) (call : UInt64) (v3 : Bool) : UInt64 :=
-  if !v3 && call != 0 then call - 1 else (pc + 1).toUInt64 + Sbpf.sext32 (word >>> 32)
+  if !v3 && call != 0 then call - 1 else Sbpf.sext32 (word >>> 32) + pc.toUInt64 + (1 : UInt64)
 
 /-- How the instruction `word` at `pc` is handled: 0 = translated, 1 = translated, and the last of its
 block (a jump, a call, a return), 2 = left to the interpreter. `syscall` and `call` are the program's

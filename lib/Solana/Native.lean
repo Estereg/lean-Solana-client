@@ -37,10 +37,10 @@ lamports, 3 = data length too large, 5 = address does not match its seed,
 def systemError (st : State) (code : UInt64) : State := customError st code
 
 /-- The account `mt` refers to. (The runtime refers only to accounts there are; an empty one stands for any other.) -/
-def accountOf (st : State) (mt : Meta) : Account :=
+def accountFor (st : State) (mt : Meta) : Account :=
   if mt.index < st.accounts.size then st.accounts[mt.index]! else ⟨ByteArray.empty, ByteArray.empty, 0, ByteArray.empty, false⟩
 
-def keyOf (st : State) (mt : Meta) : ByteArray := (accountOf st mt).key
+def keyOf (st : State) (mt : Meta) : ByteArray := (accountFor st mt).key
 
 /-- Account `k` of an instruction, for where a rule above saw to it that there is one; past the end, a
 reference to no account. -/
@@ -63,7 +63,7 @@ def signedBy (st : State) (metas : Array Meta) (key : ByteArray) : Bool := Id.ru
 system-owned account `space` zero bytes and hands it to `owner`. The account
 itself must sign: nobody else can decide what an address becomes. -/
 def allocateAndAssign (st : State) (target : Meta) (space : UInt64) (owner : ByteArray) (assign : Bool) : State :=
-  let account := accountOf st target
+  let account := accountFor st target
   if !target.signer then programError st 8
   else if account.data.size != 0 || account.owner != systemProgram then systemError st 0
   else if space > 10485760 then systemError st 3
@@ -75,7 +75,7 @@ def allocateAndAssign (st : State) (target : Meta) (space : UInt64) (owner : Byt
 
 /-- The system program's `assign`: hands an account it owns to another program. -/
 def assignOwner (st : State) (target : Meta) (owner : ByteArray) : State :=
-  let account := accountOf st target
+  let account := accountFor st target
   if account.owner == owner then st
   else if !target.signer then programError st 8
   else if account.owner != systemProgram || !target.writable || !(zeroed account.data) then st.stop accountRule ruleOwner
@@ -85,7 +85,7 @@ def assignOwner (st : State) (target : Meta) (owner : ByteArray) : State :=
 account. (Nothing at all may be "taken" from an account of any owner: programs do that to have the
 balances they changed themselves written back.) -/
 def systemTransfer (st : State) (source dest : Meta) (amount : UInt64) : State :=
-  let from_ := accountOf st source
+  let from_ := accountFor st source
   if !source.signer then programError st 8
   else if from_.data.size != 0 then programError st 2
   else if amount > from_.lamports then systemError st 1
@@ -93,7 +93,7 @@ def systemTransfer (st : State) (source dest : Meta) (amount : UInt64) : State :
   else if !source.writable || !dest.writable then st.stop accountRule ruleReadOnlyBalance
   else
     let taken := setAccount st source { from_ with lamports := from_.lamports - amount }
-    let to := accountOf taken dest
+    let to := accountFor taken dest
     setAccount taken dest { to with lamports := to.lamports + amount }
 
 /-- An address derived from another: the hash of a base address, a seed
@@ -146,7 +146,7 @@ def systemInstruction (m : Machine) (st : State) (metas : Array Meta) (data : By
       return programError st 3
     if metas.size < 2 then
       return programError st 11
-    if (accountOf st metas[1]!).lamports > 0 then
+    if (accountFor st metas[1]!).lamports > 0 then
       return systemError st 0
     let made := allocateAndAssign st metas[1]! (Wire.u64 data 12) (data.extract 20 52) true
     if made.status != finished then
@@ -209,7 +209,7 @@ def systemInstruction (m : Machine) (st : State) (metas : Array Meta) (data : By
       return assignOwner st asSigner owner
     if tag == 9 then
       return allocateAndAssign st asSigner (Wire.u64 data rest) owner true
-    if (accountOf st target).lamports > 0 then
+    if (accountFor st target).lamports > 0 then
       return systemError st 0
     let made := allocateAndAssign st asSigner (Wire.u64 data (rest + 8)) owner true
     if made.status != finished then
@@ -236,7 +236,7 @@ def systemInstruction (m : Machine) (st : State) (metas : Array Meta) (data : By
     if metas.size < (if tag == 5 then 2 else 1) then
       return programError st 11
     let target := metas[0]!
-    let account := accountOf st target
+    let account := accountFor st target
     let kind := nonceKind account.data
     let stored := account.data.extract 40 72
     let current := durableNonce m.blockhash
@@ -280,7 +280,7 @@ def systemInstruction (m : Machine) (st : State) (metas : Array Meta) (data : By
       if !dest.writable then
         return st.stop accountRule ruleReadOnlyBalance
       let taken := setAccount st target { account with lamports := account.lamports - amount, data := after }
-      let to := accountOf taken dest
+      let to := accountFor taken dest
       return setAccount taken dest { to with lamports := to.lamports + amount }
     let mut after := account.data
     if tag == 6 then
@@ -352,7 +352,7 @@ def programDataHeader (slot : UInt64) (authority : ByteArray) : ByteArray :=
 /-- Why the loader may not modify account `mt`, or `""`. -/
 def loaderMay (st : State) (mt : Meta) : String :=
   if !mt.writable then ruleReadOnly
-  else if (accountOf st mt).owner != loaderId then ruleData
+  else if (accountFor st mt).owner != loaderId then ruleData
   else ""
 
 /-- Moves `amount` lamports between two accounts of the instruction, the way a program that owns the source may. -/
@@ -360,9 +360,9 @@ def moveLamports (st : State) (source dest : Meta) (amount : UInt64) : State :=
   if amount == 0 then st
   else if !source.writable || !dest.writable then st.stop accountRule ruleReadOnlyBalance
   else
-    let from_ := accountOf st source
+    let from_ := accountFor st source
     let taken := setAccount st source { from_ with lamports := from_.lamports - amount }
-    let to := accountOf taken dest
+    let to := accountFor taken dest
     setAccount taken dest { to with lamports := to.lamports + amount }
 
 /-- The checks shared by everything an authority may do: there is one, it is account `who`, and it signed. -/
@@ -383,7 +383,7 @@ def agreed (st : State) (metas : Array Meta) (seeded : Bool) (derived key : Byte
 beyond staying. An account in the oldest layout is 31 bytes short and is made larger, if its lamports
 cover the larger size. -/
 def storeVote (m : Machine) (st : State) (mt : Meta) (state : Alpenglow.VoteState) : State :=
-  let account := accountOf st mt
+  let account := accountFor st mt
   let short := account.data.size < 3762
   let data := if short then zeros account.data (3762 - account.data.size) else account.data
   let wire := state.serial
@@ -403,7 +403,7 @@ def voteInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : Byt
   let missing := st.stop missingAccount "the vote program was given too few accounts"
   if metas.size < 1 then
     return missing
-  let account := accountOf st metas[0]!
+  let account := accountFor st metas[0]!
   if account.owner != voteProgram then
     return programError st 23
   if data.size < 4 then
@@ -508,7 +508,7 @@ def voteInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : Byt
   if tag == 17 then
     -- who receives the rewards' commission (0) or the block fees (1): the vote account itself, or a plain
     -- account that needs no rent and may be written
-    let collector := accountOf st (metaAt metas 1)
+    let collector := accountFor st (metaAt metas 1)
     if collector.key != account.key then
       if collector.owner != systemProgram then
         return programError st 23
@@ -552,7 +552,7 @@ def zkInstruction (st0 : State) (metas : Array Meta) (data : ByteArray) : State 
   if kind == 0 then
     if metas.size < 3 then
       return st.stop missingAccount "the proof program was given too few accounts"
-    let stored := accountOf st metas[0]!
+    let stored := accountFor st metas[0]!
     if !metas[2]!.signer then
       return programError st 8
     if stored.key == keyOf st metas[1]! then
@@ -577,7 +577,7 @@ def zkInstruction (st0 : State) (metas : Array Meta) (data : ByteArray) : State 
   if data.size == 5 then
     if metas.size < 1 then
       return st.stop missingAccount "the proof program was given too few accounts"
-    let held := (accountOf st metas[0]!).data
+    let held := (accountFor st metas[0]!).data
     let start := (Wire.u32 data 1).toNat
     if size > held.size || start > held.size - size then
       return programError st 4
@@ -587,7 +587,7 @@ def zkInstruction (st0 : State) (metas : Array Meta) (data : ByteArray) : State 
     return programError st 3
   if metas.size < next + 2 then
     return st
-  let stored := accountOf st metas[next]!
+  let stored := accountFor st metas[next]!
   if stored.owner != zkProofProgram then
     return programError st 23
   if stored.data.size < 33 then
@@ -611,7 +611,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
     -- InitializeBuffer: account 0 becomes a buffer that account 1 may write to
     if metas.size < 2 then
       return programError st 11
-    let buffer := accountOf st metas[0]!
+    let buffer := accountFor st metas[0]!
     if loaderKind buffer == 99 then
       return programError st 4
     if loaderKind buffer != 0 then
@@ -627,7 +627,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return programError st 3
     if metas.size < 2 then
       return programError st 11
-    let buffer := accountOf st metas[0]!
+    let buffer := accountFor st metas[0]!
     if loaderKind buffer != 1 then
       return programError st 4
     let bad := authorityError st metas (optionalKey buffer.data 4) 1
@@ -654,7 +654,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return programError st needClock
     if metas.size < 8 || data.size < 12 then
       return programError st (if metas.size < 8 then 11 else 3)
-    let program := accountOf st metas[2]!
+    let program := accountFor st metas[2]!
     if loaderKind program == 99 then
       return programError st 4
     if loaderKind program != 0 then
@@ -663,7 +663,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return programError st 5
     if program.lamports < m.rentMinimum program.data.size then
       return refused st "ExecutableAccountNotRentExempt"
-    let buffer := accountOf st metas[3]!
+    let buffer := accountFor st metas[3]!
     if loaderKind buffer != 1 then
       return programError st 2
     let authority := keyOf st metas[7]!
@@ -693,10 +693,10 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return created
     if (load code).error != "" then
       return programError created 4
-    let programData := accountOf created metas[1]!
+    let programData := accountFor created metas[1]!
     let filled := code.copySlice 0 (withHeader programData (programDataHeader slot authority)).data 45 code.size
     let st1 := setAccount created metas[1]! { programData with data := filled }
-    let st2 := setAccount st1 metas[3]! { (accountOf st1 metas[3]!) with data := buffer.data.extract 0 37 }
+    let st2 := setAccount st1 metas[3]! { (accountFor st1 metas[3]!) with data := buffer.data.extract 0 37 }
     if loaderMay st2 metas[2]! != "" then
       return st2.stop accountRule (loaderMay st2 metas[2]!)
     let header := Wire.putU32 (ByteArray.emptyWithCapacity 36) 2 ++ derived
@@ -714,7 +714,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return programError st needClock
     if metas.size < 7 then
       return programError st 11
-    let program := accountOf st metas[1]!
+    let program := accountFor st metas[1]!
     if !metas[1]!.writable then
       return programError st 2
     if program.owner != loaderId then
@@ -723,7 +723,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return programError st 4
     if program.data.extract 4 36 != keyOf st metas[0]! then
       return programError st 2
-    let buffer := accountOf st metas[2]!
+    let buffer := accountFor st metas[2]!
     if loaderKind buffer != 1 then
       return programError st 2
     let authority := keyOf st metas[6]!
@@ -734,7 +734,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
     if buffer.data.size <= 37 then
       return programError st 4
     let code := buffer.data.extract 37 buffer.data.size
-    let programData := accountOf st metas[0]!
+    let programData := accountFor st metas[0]!
     let required := if m.rentMinimum programData.data.size == 0 then 1 else m.rentMinimum programData.data.size
     if programData.data.size < 45 + code.size then
       return programError st 5
@@ -755,15 +755,15 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return st.stop accountRule ruleReadOnlyBalance
     let fresh := zeros (programDataHeader slot authority) (programData.data.size - 45)
     let st1 := setAccount st metas[0]! { programData with data := code.copySlice 0 fresh 45 code.size, lamports := required }
-    let st2 := setAccount st1 metas[2]! { (accountOf st1 metas[2]!) with data := buffer.data.extract 0 37, lamports := 0 }
-    let spill := accountOf st2 metas[3]!
+    let st2 := setAccount st1 metas[2]! { (accountFor st1 metas[2]!) with data := buffer.data.extract 0 37, lamports := 0 }
+    let spill := accountFor st2 metas[3]!
     return setAccount st2 metas[3]! { spill with lamports := spill.lamports + programData.lamports + buffer.lamports - required }
   if tag == 4 || tag == 7 then
     -- SetAuthority: account 1, the present authority, hands a buffer or a program to account 2.
     -- With no account 2 a program becomes immutable. The checked form requires the new authority to sign too.
     if metas.size < (if tag == 7 then 3 else 2) then
       return programError st 11
-    let account := accountOf st metas[0]!
+    let account := accountFor st metas[0]!
     let kind := loaderKind account
     let next := if metas.size > 2 then keyOf st metas[2]! else ByteArray.empty
     if kind == 99 then
@@ -788,7 +788,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return programError st 11
     if metas[0]!.index == metas[1]!.index then
       return programError st 2
-    let account := accountOf st metas[0]!
+    let account := accountFor st metas[0]!
     let kind := loaderKind account
     if kind == 99 then
       return programError st 4
@@ -798,7 +798,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       if metas.size < (if kind == 1 then 3 else 4) then
         return programError st 11
       if kind == 3 then
-        let program := accountOf st (metaAt metas 3)
+        let program := accountFor st (metaAt metas 3)
         if !(metaAt metas 3).writable then
           return programError st 2
         if program.owner != loaderId then
@@ -823,8 +823,8 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       return programError st 3
     if metas.size < payer - 1 then
       return programError st 11
-    let programData := accountOf st metas[0]!
-    let program := accountOf st metas[1]!
+    let programData := accountFor st metas[0]!
+    let program := accountFor st metas[1]!
     if programData.owner != loaderId then
       return programError st 23
     if !metas[0]!.writable || !metas[1]!.writable then
@@ -854,7 +854,7 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
       paid := systemInstruction m st #[metas[payer]!, metas[0]!] (Wire.putU64 (Wire.putU32 ByteArray.empty 2) (required - programData.lamports))
       if paid.status != finished then
         return paid
-    let grown := accountOf paid metas[0]!
+    let grown := accountFor paid metas[0]!
     let bigger := zeros grown.data (size - grown.data.size)
     if (load (bigger.extract 45 size)).error != "" then
       return programError paid 4

@@ -999,17 +999,19 @@ Not supported: type classes, polymorphic or higher-order functions, lambdas, dep
 **Checks, and the proof that they cannot fire.** Compiled code guards every array access, every operation on `Nat` that could leave 64 bits, and the end of every `match`. [`leanc/prove.c`](leanc/prove.c) removes the guards it can prove are never needed, so that what is left out is left out on a proof and not on a hope. It walks each function the way it runs and keeps what is known on the path it is on as linear inequalities between values: an index was compared with a size, a loop counter is below its limit, an array that was only written to has kept its length. Loop invariants are found by trial (a counter only grows, an array does not shrink, a counter and an array's length keep their distance), and a guess the loop's body does not preserve is dropped. A check is proven when the facts together with its failure have no solution. With `--whole` the same is done between functions: what every caller passes, what a function returns, what every value of a structure keeps true of a field, each kept only if every call, every return and every place such a value is made upholds it.
 
 ```console
-$ build/leanc -v --whole -I rt -I lib -I client -o build/leansol client/Main.lean
-leanc: array accesses proven never to fail: 1240 of 2677
-leanc: Nat operations proven never to fail: 2298 of 2980
-leanc: matches proven never to fail: 272 of 273
+$ make
+leanc: array accesses proven never to fail: 2324 of 2324
+leanc: Nat operations proven never to fail: 2497 of 2497
+leanc: matches proven never to fail: 291 of 291
 ```
 
-A proven check costs nothing at run time and is a statement about every run; one that is not proven stays in the program as before. Three options make that usable:
+**Every check in the client is proven**, the runtime's included, and the build insists on it: `make` passes `--proven ""`, so a change that leaves one check unproven does not build. The client cannot stop on a bad index, an overflow or a missing case, on any input, and spends no instruction making sure. Getting there meant writing the code so that what makes an access safe is in plain view: a length tested once where a record's size is known, after which every read of it is proven; one array of records where there were parallel arrays; table indices taken by the mask that defines them; counters and offsets from the wire in `UInt64`, which wraps, rather than `Nat`, which may not; fixed-size numbers built as literals, so that every function they reach knows their size. Some of it came out faster: the Zstandard decoder up to twice as fast, Reed–Solomon by a fifth.
 
-- `--proven PREFIX` fails the build unless every check in the functions so named is proven. The build asks it of the rules for voting (`Voter.`): that code cannot stop on a bad index, an overflow or a missing case, and no instruction is spent making sure.
+A proven check costs nothing at run time and is a statement about every run; one that is not proven stays in the program, as a check. Three options make that usable:
+
+- `--proven PREFIX` fails the build unless every check in the functions so named is proven (`""`: all of them). The tests, which compile each function by itself, ask it of the rules for voting (`Voter.`) and of the BLS12-381 system calls (`BlsCalls.`).
 - `--unproven PREFIX` lists the checks that are not proven, by file and line, which is how code gets from mostly proven to wholly.
-- `--keep-checks` emits the proven checks all the same, with a panic of their own, so that a wrong proof would show. Every test and 600 blocks of mainnet run that way with none firing.
+- `--keep-checks` emits the proven checks all the same, with a panic of their own, so that a wrong proof would show. Every test and 300 blocks of mainnet run that way with none firing.
 
 The client is 65 KB smaller for it and a little faster (between nothing and 5% on 600 blocks of replay: the checks were cheap, well-predicted branches). What the prover does not cover: the raw loads and stores under the runtime (a few dozen lines of [`rt/Rt.lean`](rt/Rt.lean), trusted), running out of memory or stack, and `panic!` written on purpose.
 
@@ -1086,10 +1088,10 @@ Measured on one machine (Xeon Gold 5515+), single core unless noted. They are he
 
 | | |
 |---|---|
-| `leanc` source | about 7,700 lines of C, 1,270 of them the prover |
-| `leanc` binary | 231 KB, static, zero undefined symbols |
-| Runtime checks proven away | 1,240 of 2,677 array accesses, 2,298 of 2,980 `Nat` operations, 272 of 273 matches (the client, `--whole`) |
-| Lean in this repo | 22,930 lines: runtime 814, libraries 16,830, client 5,290 |
+| `leanc` source | about 7,800 lines of C, 1,390 of them the prover |
+| `leanc` binary | 236 KB, static, zero undefined symbols |
+| Runtime checks proven away | all of them: 2,324 array accesses, 2,497 `Nat` operations, 291 matches (the client, `--whole`) |
+| Lean in this repo | 23,520 lines: runtime 816, libraries 17,350, client 5,360 |
 | Compiling the whole client | **about 0.1 s** |
 | `leansol` binary | **1.2 MB**, static |
 | Full build from a fresh clone | about 0.1 s |
@@ -1176,7 +1178,7 @@ Being straightforward about what this is:
 - **The compiler is not self-hosted.** Its source is C. Nothing in the build uses a C toolchain, because a prebuilt compiler is checked in, but changing the compiler does.
 - **A subset of Lean.** No type classes or higher-order functions is a real restriction; the libraries here are written around it.
 - **`Nat` is 64 bits** (overflow traps rather than wraps; see above).
-- **Young code.** The compiler has been exercised by about 22,930 lines of Lean and the test suite, not by years of users. The Ed25519 implementation is variable-time, which is fine for verifying public data and not what you want around long-lived secret keys.
+- **Young code.** The compiler has been exercised by about 23,520 lines of Lean and the test suite, not by years of users. The Ed25519 implementation is variable-time, which is fine for verifying public data and not what you want around long-lived secret keys.
 - **The network moves.** Wire formats follow agave's current gossip code; when the protocol changes, this needs to follow.
 
 ## How this relates to lean-svm

@@ -1,7 +1,7 @@
 # lean-solana-client build.
 #
 # No C toolchain is involved: the compiler is the prebuilt bootstrap/leanc
-# (a 231 KB static binary), and everything after that is leanc turning Lean
+# (a 236 KB static binary), and everything after that is leanc turning Lean
 # into machine code. `make from-c` rebuilds the compiler from its C source
 # for those who want to; `make verify-seed` checks that both compilers emit
 # the same bytes.
@@ -13,8 +13,8 @@ SEED    := bootstrap/leanc
 SRC     := $(wildcard leanc/*.c) leanc/leanc.h
 LEAN_SRC := $(wildcard rt/*.lean lib/*.lean lib/*/*.lean client/*.lean)
 INCLUDE := -I rt -I lib -I client
-# Code that must not be able to fail at run time: the build stops unless leanc proves every check in it away.
-PROVEN  := --proven Voter. --proven BlsCalls.
+# No code may be able to fail at run time: the build stops unless leanc proves every check away.
+PROVEN  := --proven ""
 
 all: $(LEANC) build/leansol
 

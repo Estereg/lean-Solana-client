@@ -53,16 +53,18 @@ def onlyFlag (b : ByteArray) (flag : UInt8) : Bool := Id.run do
     first := false
   return true
 
-/-- A number below p: 48 bytes at `o`, most significant first. -/
-def element (b : ByteArray) (o : Nat) : Option Fp :=
-  let v := number b o 48
-  if atLeast v p then none else some (enter v)
+/-- The 48 bytes at `o`, most significant first. -/
+def raw (b : ByteArray) (o : Nat) : Fp :=
+  if o > b.size then zero -- (what the bytes past the end read as)
+  else #[be64 b (o + 40), be64 b (o + 32), be64 b (o + 24), be64 b (o + 16), be64 b (o + 8), be64 b o]
 
-/-- A coordinate: the number at `o`, or on the twisted curve a pair, its second half at `o` and its first at `o2`. -/
-def coordinate (b : ByteArray) (o o2 : Nat) (twisted : Bool) : Option Fp2 :=
-  match element b o, (if twisted then element b o2 else some zero) with
-  | some first, some second => some (if twisted then ⟨second, first⟩ else ⟨first, zero⟩)
-  | _, _ => none
+/-- A coordinate: the number at `o`, or on the twisted curve a pair, its second half at `o` and its first at
+`o2`; each must be below p. -/
+def coordinateAt (b : ByteArray) (o o2 : Nat) (twisted : Bool) : Option Fp2 :=
+  let first := raw b o
+  let second := if twisted then raw b o2 else zero
+  if atLeast first p || atLeast second p then none
+  else some (if twisted then ⟨enter second, enter first⟩ else ⟨enter first, zero⟩)
 
 /-- `x³ + 4` on the plain curve, `x³ + 4(1 + u)` on the twisted one. -/
 def curveAt (x : Fp2) (twisted : Bool) : Fp2 := (x.sqr.mul x).add ⟨small 4, if twisted then small 4 else zero⟩
@@ -73,7 +75,7 @@ def wide (b : ByteArray) (twisted : Bool) : Option Point :=
   if b.size != (if twisted then 192 else 96) then none
   else if Wire.u8 b 0 &&& 0xE0 != 0 then (if onlyFlag b 0x40 then some Point.infinity else none)
   else
-    match coordinate b 0 48 twisted, coordinate b (if twisted then 96 else 48) 144 twisted with
+    match coordinateAt b 0 48 twisted, coordinateAt b (if twisted then 96 else 48) 144 twisted with
     | some x, some y =>
       if y.sqr.same (curveAt x twisted) && (twisted || !x.isZero) then some ⟨x, y, Fp2.one⟩ else none
     | _, _ => none
@@ -81,9 +83,9 @@ def wide (b : ByteArray) (twisted : Bool) : Option Point :=
 /-- A square root: on the plain curve it must be a number, not a pair. -/
 def root (v : Fp2) (twisted : Bool) : Option Fp2 :=
   if twisted then v.sqrt
-  else match fsqrt v.a with
-    | some r => some ⟨r, zero⟩
-    | none => none
+  else
+    let r := fsqrt v.a
+    if isRoot r v.a then some ⟨r, zero⟩ else none
 
 /-- A point from its compressed form: x, big-endian, under three flags (compressed, the point at infinity,
 the larger of the two y). -/
@@ -92,7 +94,7 @@ def narrow (b : ByteArray) (twisted : Bool) : Option Point :=
   if b.size != (if twisted then 96 else 48) || flags &&& 0x80 == 0 then none
   else if flags &&& 0x40 != 0 then (if onlyFlag b 0xC0 then some Point.infinity else none)
   else
-    match coordinate (b.set! 0 (flags &&& 0x1F).toUInt8) 0 48 twisted with
+    match coordinateAt (b.set! 0 (flags &&& 0x1F).toUInt8) 0 48 twisted with
     | none => none
     | some x =>
       match root (curveAt x twisted) twisted with
