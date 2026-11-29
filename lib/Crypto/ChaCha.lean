@@ -121,7 +121,7 @@ def Rng.seeded (seed : ByteArray) : Rng := Id.run do
 
 /-- The next 32 bits of the stream. -/
 def Rng.next32 (r : Rng) : UInt32 × Rng :=
-  if r.index < 16 then (r.words[r.index]!, { r with index := r.index + 1 })
+  if r.index < r.words.size then (r.words[r.index]!, { r with index := r.index + 1 })
   else
     let words := block r.key r.counter
     (words[0]!, ⟨r.key, r.counter + 1, words, 1⟩)

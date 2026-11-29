@@ -36,8 +36,9 @@ def init : Array UInt64 := #[
 
 @[inline] def rotr (x : UInt64) (n : UInt64) : UInt64 := (x >>> n) ||| (x <<< (64 - n))
 
-/-- Reads a big-endian 64-bit word at byte offset `j`. -/
+/-- Reads a big-endian 64-bit word at byte offset `j` (zero if it is not all there). -/
 def be64 (data : ByteArray) (j : Nat) : UInt64 :=
+  if j + 8 > data.size then 0 else
   (data[j]!.toUInt64 <<< 56) ||| (data[j + 1]!.toUInt64 <<< 48) |||
     (data[j + 2]!.toUInt64 <<< 40) ||| (data[j + 3]!.toUInt64 <<< 32) |||
     (data[j + 4]!.toUInt64 <<< 24) ||| (data[j + 5]!.toUInt64 <<< 16) |||

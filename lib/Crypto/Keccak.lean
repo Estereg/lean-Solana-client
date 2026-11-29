@@ -1,3 +1,5 @@
+import Fast
+
 /-!
 # Keccak-256
 
@@ -24,39 +26,46 @@ def places : Array Nat := #[10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 1
 
 @[inline] def rotl (x n : UInt64) : UInt64 := (x <<< n) ||| (x >>> (64 - n))
 
-/-- The permutation: 24 rounds over the 25 words. -/
+/-- One round over the 25 words, with its constant (a state of fewer is given back as it is). -/
+def round (state : Array UInt64) (constant : UInt64) : Array UInt64 := Id.run do
+  if state.size < 25 then
+    return state
+  let mut a := state
+  -- θ: each word takes the parity of two neighbouring columns
+  let mut c : Array UInt64 := Array.emptyWithCapacity 5
+  for x in [0:5] do
+    c := c.push (a[x]! ^^^ a[x + 5]! ^^^ a[x + 10]! ^^^ a[x + 15]! ^^^ a[x + 20]!)
+  for x in [0:5] do
+    let d := c[(x + 4) % 5]! ^^^ rotl c[(x + 1) % 5]! 1
+    for y in [0:5] do
+      a := a.set! (x + 5 * y) (a[x + 5 * y]! ^^^ d)
+  -- ρ and π: rotate each word and move it
+  let mut carried := a[1]!
+  for i in [0:24] do
+    let to := places[i]! % 25
+    let next := a[to]!
+    a := a.set! to (rotl carried rotations[i]!)
+    carried := next
+  -- χ: each word is combined with the next two of its row
+  for y in [0:5] do
+    let r0 := a[5 * y]!
+    let r1 := a[5 * y + 1]!
+    let r2 := a[5 * y + 2]!
+    let r3 := a[5 * y + 3]!
+    let r4 := a[5 * y + 4]!
+    a := a.set! (5 * y) (r0 ^^^ (~~~r1 &&& r2))
+    a := a.set! (5 * y + 1) (r1 ^^^ (~~~r2 &&& r3))
+    a := a.set! (5 * y + 2) (r2 ^^^ (~~~r3 &&& r4))
+    a := a.set! (5 * y + 3) (r3 ^^^ (~~~r4 &&& r0))
+    a := a.set! (5 * y + 4) (r4 ^^^ (~~~r0 &&& r1))
+  -- ι
+  return a.set! 0 (a[0]! ^^^ constant)
+
+/-- The permutation: 24 rounds. -/
 def permute (state : Array UInt64) : Array UInt64 := Id.run do
   let mut a := state
-  for round in [0:24] do
-    -- θ: each word takes the parity of two neighbouring columns
-    let mut c : Array UInt64 := Array.emptyWithCapacity 5
-    for x in [0:5] do
-      c := c.push (a[x]! ^^^ a[x + 5]! ^^^ a[x + 10]! ^^^ a[x + 15]! ^^^ a[x + 20]!)
-    for x in [0:5] do
-      let d := c[(x + 4) % 5]! ^^^ rotl c[(x + 1) % 5]! 1
-      for y in [0:5] do
-        a := a.set! (x + 5 * y) (a[x + 5 * y]! ^^^ d)
-    -- ρ and π: rotate each word and move it
-    let mut carried := a[1]!
-    for i in [0:24] do
-      let to := places[i]!
-      let next := a[to]!
-      a := a.set! to (rotl carried rotations[i]!)
-      carried := next
-    -- χ: each word is combined with the next two of its row
-    for y in [0:5] do
-      let r0 := a[5 * y]!
-      let r1 := a[5 * y + 1]!
-      let r2 := a[5 * y + 2]!
-      let r3 := a[5 * y + 3]!
-      let r4 := a[5 * y + 4]!
-      a := a.set! (5 * y) (r0 ^^^ (~~~r1 &&& r2))
-      a := a.set! (5 * y + 1) (r1 ^^^ (~~~r2 &&& r3))
-      a := a.set! (5 * y + 2) (r2 ^^^ (~~~r3 &&& r4))
-      a := a.set! (5 * y + 3) (r3 ^^^ (~~~r4 &&& r0))
-      a := a.set! (5 * y + 4) (r4 ^^^ (~~~r0 &&& r1))
-    -- ι
-    a := a.set! 0 (a[0]! ^^^ roundConstants[round]!)
+  for constant in roundConstants do
+    a := round a constant
   return a
 
 /-- The sponge: `data`, padded from the byte `pad` on, is mixed in `rate` bytes at a time, and `count`
@@ -67,16 +76,17 @@ def sponge (data : ByteArray) (pad : UInt8) (rate count : Nat) : ByteArray := Id
     padded := padded.push 0
   padded := padded.set! (padded.size - 1) (padded[padded.size - 1]! ||| 0x80)
   let mut state : Array UInt64 := Array.replicate 25 0
-  for block in [0:padded.size / rate] do
-    for i in [0:rate / 8] do
-      let mut word : UInt64 := 0
-      for j in [0:8] do
-        word := word ||| (padded[rate * block + 8 * i + j]!.toUInt64 <<< (8 * j).toUInt64)
-      state := state.set! i (state[i]! ^^^ word)
+  -- (no more than the state holds)
+  let words := min 25 (rate / 8)
+  let mut o := 0
+  while o < padded.size do
+    for i in [0:words] do
+      state := state.set! i (state[i]! ^^^ Fast.le64 padded (o + 8 * i))
     state := permute state
+    o := o + rate
   let mut out := ByteArray.emptyWithCapacity count
   while out.size < count do
-    for i in [0:rate] do
+    for i in [0:min rate 200] do
       if out.size < count then
         out := out.push (state[i / 8]! >>> (8 * (i % 8)).toUInt64).toUInt8
     if out.size < count then

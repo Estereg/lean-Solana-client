@@ -41,15 +41,17 @@ def accountInput (lamports : UInt64) (data : ByteArray) (executable : Bool) (own
   return b ++ owner ++ pubkey
 
 /-- Adds to `sum` (or removes from it) the lattice hash of the input whose BLAKE3 root is `node`. With
-`wide`, the 32 blocks of output are made sixteen at a time. -/
+`wide`, the 32 blocks of output are made sixteen at a time. (A sum of fewer than 256 words is left as it is.) -/
 def mixNodeBy (sum : Array UInt64) (node : Blake3.Node) (remove wide : Bool) : Array UInt64 := Id.run do
+  if sum.size < 256 then
+    return sum
   let mut out := sum
   if wide then
     let mut f := Blake3.Wide.template
     for half in [0:2] do
       f := Blake3.Wide.output f node (16 * half).toUInt64
       for j in [0:128] do
-        let lane := Fast.le64 f (2560 + 8 * j)
+        let lane := Fast.le64 f (1024 + 8 * j)
         let at_ := 128 * half + j
         out := out.set! at_ (if remove then sub4 out[at_]! lane else add4 out[at_]! lane)
     return out
@@ -73,7 +75,7 @@ def contribution (lamports : UInt64) (data : ByteArray) (executable : Bool) (own
 
 /-- Adds a `contribution` to the sum, or removes it. -/
 def addBytes (sum : Array UInt64) (c : ByteArray) (remove : Bool) : Array UInt64 := Id.run do
-  if c.size != 2048 then
+  if c.size != 2048 || sum.size < 256 then
     return sum
   let mut out := sum
   for i in [0:256] do
@@ -92,14 +94,12 @@ def bytes (sum : Array UInt64) : ByteArray := Id.run do
 def ofBytes (b : ByteArray) : Array UInt64 := Id.run do
   let mut sum : Array UInt64 := Array.emptyWithCapacity 256
   for i in [0:256] do
-    let mut v : UInt64 := 0
-    for j in [0:8] do
-      v := v ||| (b[8 * i + j]!.toUInt64 <<< (8 * j).toUInt64)
-    sum := sum.push v
+    sum := sum.push (Fast.le64 b (8 * i))
   return sum
 
 -- With the vector instructions the sum is kept as bytes, in a file of registers (see `Fast`): the sum in
--- registers 0-31, and what is being added in 32-63. Adding is then 32 instructions.
+-- registers 0-31, and what is being added in 32-63. Adding is then 32 instructions. (A file too short to
+-- hold them is given back as it is.)
 
 /-- A sum as such a file. -/
 def toFile (sum : Array UInt64) : ByteArray := Id.run do
@@ -111,6 +111,7 @@ def toFile (sum : Array UInt64) : ByteArray := Id.run do
 def ofFile (f : ByteArray) : Array UInt64 := ofBytes f
 
 def addFile (f0 : ByteArray) : ByteArray :=
+  if f0.size < 4096 then f0 else
   let f := f0
   let f := Fast.add16 f 0 0 32
   let f := Fast.add16 f 1 1 33
@@ -147,6 +148,7 @@ def addFile (f0 : ByteArray) : ByteArray :=
   f
 
 def subFile (f0 : ByteArray) : ByteArray :=
+  if f0.size < 4096 then f0 else
   let f := f0
   let f := Fast.sub16 f 0 0 32
   let f := Fast.sub16 f 1 1 33
