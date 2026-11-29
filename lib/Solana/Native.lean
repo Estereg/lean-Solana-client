@@ -844,6 +844,9 @@ def loaderInstruction (m : Machine) (st0 : State) (metas : Array Meta) (data : B
     let size := programData.data.size + (Wire.u32 data 4).toNat
     if size > 10485760 then
       return programError st 20
+    -- SIMD-0431: at least 10 KiB at a time, unless that is exactly the room left
+    if (Wire.u32 data 4).toNat < 10240 && (Wire.u32 data 4).toNat != 10485760 - programData.data.size then
+      return programError st 2
     if loaderKind programData != 3 then
       return programError st 4
     if Wire.u64 programData.data 4 == slot then
