@@ -1309,8 +1309,8 @@ def announce (sock : UInt64) (port : UInt16) (stateDir : String) (m : Snapshot.M
   tell sock port (signersEvent epoch)
 
 /-- How the executor is going, for the node to show (see `Export.json`). -/
-def status (slot executed certified tip savedSlot : UInt64) (stopped : Bool) : IO ByteArray := do
-  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}}".toUTF8
+def status (slot executed early certified tip savedSlot : UInt64) (stopped : Bool) : IO ByteArray := do
+  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"early\": {early}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}}".toUTF8
 
 def main : IO Unit := do
   let args ← RunProgram.args
@@ -1671,7 +1671,7 @@ def main : IO Unit := do
           fail s!"slot {w.slot}: {r.error}"
         tell sock votes (executedEvent w (r.chain.bankHash == w.block.bankHash))
         if live && r.chain.bankHash != w.block.bankHash then
-          let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status w.slot n certified tip savedSlot true)
+          let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status w.slot n early certified tip savedSlot true)
           fail s!"stopped at slot {w.slot}, built on slot {final.slot}. The state saved is that of slot {savedSlot}, and the blocks since are in {blocksDir}"
         c := r.chain
       -- it is final: what it changed joins the final world, and of the chains executed ahead only those
@@ -1716,7 +1716,7 @@ def main : IO Unit := do
       else if world.full then
         world ← world.save final.slot
       if live && now - reported >= 5000 then
-        let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status final.slot n certified tip savedSlot false)
+        let _ ← Sys.writeFileAtomic s!"{blocksDir}/replay.json" (← status final.slot n early certified tip savedSlot false)
         IO.println s!"slot {final.slot}: {n} blocks executed, every bank hash matching, {early} of them before they were final, {certified} certificates checked{if invalid != 0 then s!", {invalid} blocks not valid" else ""} · {(now - reported) / (n - reportedAt)} ms a block · {if tip > final.slot then tip - final.slot else 0} slots behind"
         reported := now
         reportedAt := n

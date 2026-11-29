@@ -444,6 +444,7 @@ def main : IO Unit := do
   let mut lastDial : UInt64 := 0
   let mut lastBook : UInt64 := 0
   let mut lastSaid := begun
+  let mut lastStatus := begun
   let mut handshakes : Bucket := ⟨200000, 0⟩
   repeat
     let now := (← IO.monoMsNow).toUInt64
@@ -652,9 +653,9 @@ def main : IO Unit := do
           x := { x with link := n, dialed := now }
         if h3 : j < peers.size then
           peers := peers.set j x
-    -- ------------------------------------------------ a word now and then
-    if now - lastSaid >= 60000 then
-      lastSaid := now
+    -- ------------------------------------------------ a word now and then, and every ten seconds STATE/vote.json for the node's summary
+    if now - lastStatus >= 10000 then
+      lastStatus := now
       let mut outward : UInt64 := 0
       let mut inward : UInt64 := 0
       for l in links do
@@ -663,6 +664,9 @@ def main : IO Unit := do
             outward := outward + 1
           else if l.node.size == 32 then
             inward := inward + 1
-      IO.println s!"root {side.st.root}: connected to {outward} of {peers.size} validators, {inward} connected here; votes: {side.cast} cast, {side.heard} heard; certificates: {side.made} made here, {side.received} received, {side.bad} did not hold; {side.outbox.dropped} messages over the budget, not sent; of the slots logged, final the block voted for {side.agreed}, another {side.other}, one voted to be skipped {side.missed}"
+      let _ ← Sys.writeFileAtomic s!"{stateDir}/vote.json" (s!"\{\"root\": {side.st.root}, \"sending\": {side.sending}, \"shadow\": {shadow}, \"peers\": {peers.size}, \"connected\": {outward}, \"inward\": {inward}, \"cast\": {side.cast}, \"heard\": {side.heard}, \"agreed\": {side.agreed}, \"other\": {side.other}, \"skipped\": {side.missed}, \"forMs\": {now - begun}}".toUTF8)
+      if now - lastSaid >= 60000 then
+        lastSaid := now
+        IO.println s!"root {side.st.root}: connected to {outward} of {peers.size} validators, {inward} connected here; votes: {side.cast} cast, {side.heard} heard; certificates: {side.made} made here, {side.received} received, {side.bad} did not hold; {side.outbox.dropped} messages over the budget, not sent; of the slots logged, final the block voted for {side.agreed}, another {side.other}, one voted to be skipped {side.missed}"
 
 end RunVote

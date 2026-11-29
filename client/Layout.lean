@@ -135,9 +135,10 @@ structure Config where
   followTiles : Nat
   /-- The leader schedule (`LeaderSchedule.table`), computed from the stakes in a loaded snapshot; empty without one. -/
   schedule : ByteArray
-  /-- Where the executor leaves each epoch's stakes as the epoch turns (`STATE/live`), for the schedules of the
-  epochs after the snapshot's; empty for nowhere. -/
-  stakesDir : String
+  /-- The state directory (`--state`), shared with the executor and the vote service: each epoch's stakes as it
+  turns (`STATE/live/stakes-EPOCH.bin`, for the schedules of the epochs after the snapshot's) and the vote
+  service's counters (`STATE/vote.json`); empty for none. -/
+  stateDir : String
   /-- Where every verified block is saved for `leansol replay --live` to execute; empty for nowhere. -/
   spool : String
 

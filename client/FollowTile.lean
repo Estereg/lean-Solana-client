@@ -335,9 +335,9 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
         for hr : i in [0:slots.size] do
           if (slots[i]'hr.upper).slot == h.slot then
             at_ := i
-        if at_ >= slots.size && h.slot >= covered && cfg.stakesDir != "" && now - extended >= 10000 then
+        if at_ >= slots.size && h.slot >= covered && cfg.stateDir != "" && now - extended >= 10000 then
           extended := now
-          schedule ← LeaderSchedule.extend schedule cfg.stakesDir 0
+          schedule ← LeaderSchedule.extend schedule s!"{cfg.stateDir}/live" 0
           covered := (LeaderSchedule.covers schedule).2
         let mut s := if hi : at_ < slots.size then slots[at_] else newSlot schedule h.slot now
         if hi : at_ >= slots.size ∧ slots.size >= 48 then
