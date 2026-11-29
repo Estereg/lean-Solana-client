@@ -50,9 +50,10 @@ def mixNodeBy (sum : Array UInt64) (node : Blake3.Node) (remove wide : Bool) : A
       for h : half in [0:2] do
         have : half < 2 := h.upper
         f := Blake3.Wide.output f node (16 * half).toUInt64
+        let blocks := Fast.bytes f
         for h : j in [0:128] do
           have : j < 128 := h.upper
-          let lane := Fast.le64 f (1024 + 8 * j)
+          let lane := Fast.le64 blocks (1024 + 8 * j)
           let at_ := 128 * half + j
           have : at_ < 256 := by omega
           out := out.set at_ (if remove then sub4 out[at_] lane else add4 out[at_] lane)
@@ -107,8 +108,8 @@ def ofBytes (b : ByteArray) : Array UInt64 := Id.run do
   return sum
 
 -- With the vector instructions the sum is kept as bytes, in a file of registers (see `Fast`): the sum in
--- registers 0-31, and what is being added in 32-63. Adding is then 32 instructions. (A file too short to
--- hold them is given back as it is.)
+-- registers 0-31, and what is being added in 32-63. Adding is then 32 instructions. (A file not of 4096
+-- bytes is given back as it is.)
 
 /-- A sum as such a file. -/
 def toFile (sum : Array UInt64) : ByteArray := Id.run do
@@ -120,78 +121,80 @@ def toFile (sum : Array UInt64) : ByteArray := Id.run do
 def ofFile (f : ByteArray) : Array UInt64 := ofBytes f
 
 def addFile (f0 : ByteArray) : ByteArray :=
-  if f0.size < 4096 then f0 else
-  let f := f0
-  let f := Fast.add16 f 0 0 32
-  let f := Fast.add16 f 1 1 33
-  let f := Fast.add16 f 2 2 34
-  let f := Fast.add16 f 3 3 35
-  let f := Fast.add16 f 4 4 36
-  let f := Fast.add16 f 5 5 37
-  let f := Fast.add16 f 6 6 38
-  let f := Fast.add16 f 7 7 39
-  let f := Fast.add16 f 8 8 40
-  let f := Fast.add16 f 9 9 41
-  let f := Fast.add16 f 10 10 42
-  let f := Fast.add16 f 11 11 43
-  let f := Fast.add16 f 12 12 44
-  let f := Fast.add16 f 13 13 45
-  let f := Fast.add16 f 14 14 46
-  let f := Fast.add16 f 15 15 47
-  let f := Fast.add16 f 16 16 48
-  let f := Fast.add16 f 17 17 49
-  let f := Fast.add16 f 18 18 50
-  let f := Fast.add16 f 19 19 51
-  let f := Fast.add16 f 20 20 52
-  let f := Fast.add16 f 21 21 53
-  let f := Fast.add16 f 22 22 54
-  let f := Fast.add16 f 23 23 55
-  let f := Fast.add16 f 24 24 56
-  let f := Fast.add16 f 25 25 57
-  let f := Fast.add16 f 26 26 58
-  let f := Fast.add16 f 27 27 59
-  let f := Fast.add16 f 28 28 60
-  let f := Fast.add16 f 29 29 61
-  let f := Fast.add16 f 30 30 62
-  let f := Fast.add16 f 31 31 63
-  f
+  if h : f0.size = 4096 then
+    let f : Vector UInt8 4096 := Fast.lanesOf f0 h
+    let f := Fast.add16 f 0 0 32
+    let f := Fast.add16 f 1 1 33
+    let f := Fast.add16 f 2 2 34
+    let f := Fast.add16 f 3 3 35
+    let f := Fast.add16 f 4 4 36
+    let f := Fast.add16 f 5 5 37
+    let f := Fast.add16 f 6 6 38
+    let f := Fast.add16 f 7 7 39
+    let f := Fast.add16 f 8 8 40
+    let f := Fast.add16 f 9 9 41
+    let f := Fast.add16 f 10 10 42
+    let f := Fast.add16 f 11 11 43
+    let f := Fast.add16 f 12 12 44
+    let f := Fast.add16 f 13 13 45
+    let f := Fast.add16 f 14 14 46
+    let f := Fast.add16 f 15 15 47
+    let f := Fast.add16 f 16 16 48
+    let f := Fast.add16 f 17 17 49
+    let f := Fast.add16 f 18 18 50
+    let f := Fast.add16 f 19 19 51
+    let f := Fast.add16 f 20 20 52
+    let f := Fast.add16 f 21 21 53
+    let f := Fast.add16 f 22 22 54
+    let f := Fast.add16 f 23 23 55
+    let f := Fast.add16 f 24 24 56
+    let f := Fast.add16 f 25 25 57
+    let f := Fast.add16 f 26 26 58
+    let f := Fast.add16 f 27 27 59
+    let f := Fast.add16 f 28 28 60
+    let f := Fast.add16 f 29 29 61
+    let f := Fast.add16 f 30 30 62
+    let f := Fast.add16 f 31 31 63
+    Fast.bytes f
+  else f0
 
 def subFile (f0 : ByteArray) : ByteArray :=
-  if f0.size < 4096 then f0 else
-  let f := f0
-  let f := Fast.sub16 f 0 0 32
-  let f := Fast.sub16 f 1 1 33
-  let f := Fast.sub16 f 2 2 34
-  let f := Fast.sub16 f 3 3 35
-  let f := Fast.sub16 f 4 4 36
-  let f := Fast.sub16 f 5 5 37
-  let f := Fast.sub16 f 6 6 38
-  let f := Fast.sub16 f 7 7 39
-  let f := Fast.sub16 f 8 8 40
-  let f := Fast.sub16 f 9 9 41
-  let f := Fast.sub16 f 10 10 42
-  let f := Fast.sub16 f 11 11 43
-  let f := Fast.sub16 f 12 12 44
-  let f := Fast.sub16 f 13 13 45
-  let f := Fast.sub16 f 14 14 46
-  let f := Fast.sub16 f 15 15 47
-  let f := Fast.sub16 f 16 16 48
-  let f := Fast.sub16 f 17 17 49
-  let f := Fast.sub16 f 18 18 50
-  let f := Fast.sub16 f 19 19 51
-  let f := Fast.sub16 f 20 20 52
-  let f := Fast.sub16 f 21 21 53
-  let f := Fast.sub16 f 22 22 54
-  let f := Fast.sub16 f 23 23 55
-  let f := Fast.sub16 f 24 24 56
-  let f := Fast.sub16 f 25 25 57
-  let f := Fast.sub16 f 26 26 58
-  let f := Fast.sub16 f 27 27 59
-  let f := Fast.sub16 f 28 28 60
-  let f := Fast.sub16 f 29 29 61
-  let f := Fast.sub16 f 30 30 62
-  let f := Fast.sub16 f 31 31 63
-  f
+  if h : f0.size = 4096 then
+    let f : Vector UInt8 4096 := Fast.lanesOf f0 h
+    let f := Fast.sub16 f 0 0 32
+    let f := Fast.sub16 f 1 1 33
+    let f := Fast.sub16 f 2 2 34
+    let f := Fast.sub16 f 3 3 35
+    let f := Fast.sub16 f 4 4 36
+    let f := Fast.sub16 f 5 5 37
+    let f := Fast.sub16 f 6 6 38
+    let f := Fast.sub16 f 7 7 39
+    let f := Fast.sub16 f 8 8 40
+    let f := Fast.sub16 f 9 9 41
+    let f := Fast.sub16 f 10 10 42
+    let f := Fast.sub16 f 11 11 43
+    let f := Fast.sub16 f 12 12 44
+    let f := Fast.sub16 f 13 13 45
+    let f := Fast.sub16 f 14 14 46
+    let f := Fast.sub16 f 15 15 47
+    let f := Fast.sub16 f 16 16 48
+    let f := Fast.sub16 f 17 17 49
+    let f := Fast.sub16 f 18 18 50
+    let f := Fast.sub16 f 19 19 51
+    let f := Fast.sub16 f 20 20 52
+    let f := Fast.sub16 f 21 21 53
+    let f := Fast.sub16 f 22 22 54
+    let f := Fast.sub16 f 23 23 55
+    let f := Fast.sub16 f 24 24 56
+    let f := Fast.sub16 f 25 25 57
+    let f := Fast.sub16 f 26 26 58
+    let f := Fast.sub16 f 27 27 59
+    let f := Fast.sub16 f 28 28 60
+    let f := Fast.sub16 f 29 29 61
+    let f := Fast.sub16 f 30 30 62
+    let f := Fast.sub16 f 31 31 63
+    Fast.bytes f
+  else f0
 
 /-- Adds a `contribution` to a sum held as a file, or removes it. With `wide` by the vector
 instructions; the result is the same either way. -/

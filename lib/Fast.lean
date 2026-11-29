@@ -9,7 +9,7 @@ place of each call:
 * reading and writing numbers of 2, 4 and 8 bytes in a byte array (one
   `mov`, where the Lean reads or writes a byte at a time);
 * the high half of a 64 × 64-bit product (one `mul`);
-* **vector instructions** (AVX-512): a byte array is treated as a file of
+* **vector instructions** (AVX-512): a vector of bytes is treated as a file of
   64-byte registers, and `add32 f 3 1 2` adds registers 1 and 2 into
   register 3, sixteen 32-bit numbers at once, in place. The register
   numbers must be written out as literals (after inlining), because they
@@ -24,8 +24,7 @@ the same thing on any machine. -/
 
 namespace Fast
 
-
-@[inline] def byte (b : ByteArray) (o : Nat) : UInt64 := if o < b.size then b[o]!.toUInt64 else 0
+@[inline] def byte (b : ByteArray) (o : Nat) : UInt64 := if h : o < b.size then b[o].toUInt64 else 0
 
 /-- Two bytes at `o`, least significant first; bytes past the end count as zero. -/
 def le16 (b : ByteArray) (o : Nat) : UInt64 := byte b o ||| (byte b (o + 1) <<< 8)
@@ -423,30 +422,58 @@ def sha256Blocks (state : ByteArray) (data : ByteArray) (off blocks : Nat) : Byt
 
 -- ---------------------------------------- the vector operations, as `leanc` compiles them
 
+/-! The registers live in a `Vector UInt8 n`: n bytes, the length in the type, so that a register's
+place is proven inside it by its number alone. Each operation asks for that proof (`by omega` finds it
+for registers written as numbers): it is exactly the bound `leanc`'s instruction would otherwise check
+at run time. -/
+
+/-- The bytes of a vector of bytes, and back (with a proof of the length). -/
+def bytes {n : Nat} (v : Vector UInt8 n) : ByteArray := ⟨v.toArray⟩
+def lanesOf {n : Nat} (b : ByteArray) (h : b.size = n) : Vector UInt8 n := ⟨b.data, h⟩
+
+/-- `b` as `n` bytes, if it has `n` (which the operations below always give back); otherwise `f`. -/
+def keep {n : Nat} (b : ByteArray) (f : Vector UInt8 n) : Vector UInt8 n :=
+  if h : b.size = f.size then lanesOf b h else f
+
 /-- Register `d` := register `a` + register `b`, as sixteen 32-bit numbers. -/
-def add32 (f : ByteArray) (d a b : Nat) : ByteArray := Ref.add32 f d a b
-def xor (f : ByteArray) (d a b : Nat) : ByteArray := Ref.xor f d a b
-def and (f : ByteArray) (d a b : Nat) : ByteArray := Ref.and f d a b
-def ror32 (f : ByteArray) (d a n : Nat) : ByteArray := Ref.ror32 f d a n
+def add32 {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.add32 (bytes f) d a b) f
+def xor {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.xor (bytes f) d a b) f
+def and {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.and (bytes f) d a b) f
+def ror32 {n : Nat} (f : Vector UInt8 n) (d a k : Nat) (_h : 64 * max d a + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.ror32 (bytes f) d a k) f
 /-- As thirty-two 16-bit numbers. -/
-def add16 (f : ByteArray) (d a b : Nat) : ByteArray := Ref.add16 f d a b
-def sub16 (f : ByteArray) (d a b : Nat) : ByteArray := Ref.sub16 f d a b
+def add16 {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.add16 (bytes f) d a b) f
+def sub16 {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.sub16 (bytes f) d a b) f
 /-- As eight 64-bit numbers. -/
-def add64 (f : ByteArray) (d a b : Nat) : ByteArray := Ref.add64 f d a b
-def srl64 (f : ByteArray) (d a n : Nat) : ByteArray := Ref.srl64 f d a n
-def sll64 (f : ByteArray) (d a n : Nat) : ByteArray := Ref.sll64 f d a n
-def madd52lo (f : ByteArray) (d acc a b : Nat) : ByteArray := Ref.madd52lo f d acc a b
-def madd52hi (f : ByteArray) (d acc a b : Nat) : ByteArray := Ref.madd52hi f d acc a b
-def move (f : ByteArray) (d a : Nat) : ByteArray := Ref.move f d a
-def set32 (f : ByteArray) (d : Nat) (x : UInt64) : ByteArray := Ref.set32 f d x
-def add32x3 (f : ByteArray) (d a b c : Nat) : ByteArray := Ref.add32x3 f d a b c
-def xorRor32 (f : ByteArray) (d a b n : Nat) : ByteArray := Ref.xorRor32 f d a b n
-def unpackLow32 (f : ByteArray) (d a b : Nat) : ByteArray := Ref.unpackLow32 f d a b
-def unpackHigh32 (f : ByteArray) (d a b : Nat) : ByteArray := Ref.unpackHigh32 f d a b
-def unpackLow64 (f : ByteArray) (d a b : Nat) : ByteArray := Ref.unpackLow64 f d a b
-def unpackHigh64 (f : ByteArray) (d a b : Nat) : ByteArray := Ref.unpackHigh64 f d a b
-def shuffle128 (f : ByteArray) (d a b sel : Nat) : ByteArray := Ref.shuffle128 f d a b sel
+def add64 {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.add64 (bytes f) d a b) f
+def srl64 {n : Nat} (f : Vector UInt8 n) (d a k : Nat) (_h : 64 * max d a + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.srl64 (bytes f) d a k) f
+def sll64 {n : Nat} (f : Vector UInt8 n) (d a k : Nat) (_h : 64 * max d a + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.sll64 (bytes f) d a k) f
+def madd52lo {n : Nat} (f : Vector UInt8 n) (d acc a b : Nat) (_h : 64 * max (max d acc) (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.madd52lo (bytes f) d acc a b) f
+def madd52hi {n : Nat} (f : Vector UInt8 n) (d acc a b : Nat) (_h : 64 * max (max d acc) (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.madd52hi (bytes f) d acc a b) f
+def move {n : Nat} (f : Vector UInt8 n) (d a : Nat) (_h : 64 * max d a + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.move (bytes f) d a) f
+def set32 {n : Nat} (f : Vector UInt8 n) (d : Nat) (x : UInt64) (_h : 64 * d + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.set32 (bytes f) d x) f
+def add32x3 {n : Nat} (f : Vector UInt8 n) (d a b c : Nat) (_h : 64 * max (max d a) (max b c) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.add32x3 (bytes f) d a b c) f
+def xorRor32 {n : Nat} (f : Vector UInt8 n) (d a b k : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.xorRor32 (bytes f) d a b k) f
+def unpackLow32 {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.unpackLow32 (bytes f) d a b) f
+def unpackHigh32 {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.unpackHigh32 (bytes f) d a b) f
+def unpackLow64 {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.unpackLow64 (bytes f) d a b) f
+def unpackHigh64 {n : Nat} (f : Vector UInt8 n) (d a b : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.unpackHigh64 (bytes f) d a b) f
+def shuffle128 {n : Nat} (f : Vector UInt8 n) (d a b sel : Nat) (_h : 64 * max d (max a b) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.shuffle128 (bytes f) d a b sel) f
 /-- (The four registers must be different ones.) -/
-def quarter32 (f : ByteArray) (a b c d mx my : Nat) : ByteArray := Ref.quarter32 f a b c d mx my
+def quarter32 {n : Nat} (f : Vector UInt8 n) (a b c d mx my : Nat) (_h : 64 * max (max (max a b) (max c d)) (max mx my) + 64 ≤ n := by omega) : Vector UInt8 n := keep (Ref.quarter32 (bytes f) a b c d mx my) f
+
+/-- `copySlice` into the middle of an array leaves it as long as it was. -/
+theorem copySlice_size (src dest : ByteArray) (so d len : Nat) (h : d + len ≤ dest.size) :
+    (src.copySlice so dest d len).size = dest.size := by
+  simp only [ByteArray.copySlice, ByteArray.size, Array.size_append, Array.size_extract]
+  simp only [ByteArray.size] at h
+  omega
+
+/-- Register `d` := 64 bytes of `src` from `off` (as many as there are). -/
+def load {n : Nat} (f : Vector UInt8 n) (d : Nat) (src : ByteArray) (off : Nat) (h : 64 * d + 64 ≤ n := by omega) : Vector UInt8 n :=
+  lanesOf (src.copySlice off (bytes f) (64 * d) 64) (by rw [copySlice_size] <;> simp only [bytes, ByteArray.size, Vector.size_toArray] <;> omega)
+
+/-- The low four bytes of `v` at `o`. -/
+def lane32 {n : Nat} (f : Vector UInt8 n) (o : Nat) (v : UInt64) (_h : o + 4 ≤ n := by omega) : Vector UInt8 n :=
+  (((f.set o v.toUInt8).set (o + 1) (v >>> 8).toUInt8).set (o + 2) (v >>> 16).toUInt8).set (o + 3) (v >>> 24).toUInt8
 
 end Fast

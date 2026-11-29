@@ -234,16 +234,19 @@ def rootOf (stack : Array Cv) (last : Node) : Node := Id.run do
 
 namespace Wide
 
-def template : ByteArray := Id.run do
-  let mut f := Fast.zeroed 5120 5120
-  for i in [0:16] do
-    f := Fast.put32 f (64 * 72 + 4 * i) i.toUInt64
+/-- The file: 80 registers of 64 bytes. -/
+abbrev Regs := Vector UInt8 5120
+
+def template : Regs := Id.run do
+  let mut f : Regs := Vector.replicate 5120 0
+  for h : i in [0:16] do
+    have : i < 16 := h.upper
+    f := f.set (64 * 72 + 4 * i) i.toUInt8
   return f
 
 /-- The seven rounds, on the state in registers 0-15 with the message in 16-31. (Written out: the
-registers an instruction uses are part of the instruction.) A file too short is given back as it is. -/
-def rounds (f0 : ByteArray) : ByteArray :=
-  if f0.size < 5120 then f0 else
+registers an instruction uses are part of the instruction.) -/
+def rounds (f0 : Regs) : Regs :=
   let f := Fast.quarter32 f0 0 4 8 12 16 17
   let f := Fast.quarter32 f 1 5 9 13 18 19
   let f := Fast.quarter32 f 2 6 10 14 20 21
@@ -303,9 +306,8 @@ def rounds (f0 : ByteArray) : ByteArray :=
   f
 
 /-- Sixteen registers of sixteen numbers, turned: what was number `j` of register `40 + i` becomes number
-`i` of register `16 + j`. Registers 40-71 are used up. A file too short is given back as it is. -/
-def transpose (f0 : ByteArray) : ByteArray :=
-  if f0.size < 5120 then f0 else
+`i` of register `16 + j`. Registers 40-71 are used up. -/
+def transpose (f0 : Regs) : Regs :=
   let f := Fast.unpackLow32 f0 56 40 41
   let f := Fast.unpackHigh32 f 57 40 41
   let f := Fast.unpackLow32 f 58 42 43
@@ -374,9 +376,7 @@ def transpose (f0 : ByteArray) : ByteArray :=
 
 /-- Output blocks `base` to `base + 15` of a root node: afterwards registers 16-31 hold them, 64 bytes
 each, in order (bytes 1024 to 2047 of the file). -/
-def output (f0 : ByteArray) (n : Node) (base : UInt64) : ByteArray := Id.run do
-  if f0.size < 5120 then
-    return f0
+def output (f0 : Regs) (n : Node) (base : UInt64) : Regs := Id.run do
   let mut f := f0
   f := Fast.set32 f 0 n.cv.w0.toUInt64
   f := Fast.set32 f 1 n.cv.w1.toUInt64
@@ -449,9 +449,7 @@ structure Piece where
 
 /-- Block `k` of up to sixteen chunks (of `pieces` from number `first` on, as many as there are), compressed
 side by side: the chaining values in registers 32-39 are replaced by those after it. -/
-def block (f0 : ByteArray) (pieces : Array Piece) (first k : Nat) : ByteArray := Id.run do
-  if f0.size < 5120 then
-    return f0
+def block (f0 : Regs) (pieces : Array Piece) (first k : Nat) : Regs := Id.run do
   let mut f := f0
   -- block `k` of every chunk, one to a register, then turned into sixteen registers of message words
   -- (a block that is not all there is left out: none is asked for), and every chunk's number, for
@@ -460,10 +458,10 @@ def block (f0 : ByteArray) (pieces : Array Piece) (first k : Nat) : ByteArray :=
     have : j < min 16 (pieces.size - first) := h.upper
     let p := pieces[first + j]
     if p.off + 64 * k + 64 <= p.data.size then
-      f := p.data.copySlice (p.off + 64 * k) f (64 * (40 + j)) 64
+      f := Fast.load f (40 + j) p.data (p.off + 64 * k)
     let counter := (p.off / 1024).toUInt64
-    f := Fast.put32 f (64 * 12 + 4 * j) counter
-    f := Fast.put32 f (64 * 13 + 4 * j) (counter >>> 32)
+    f := Fast.lane32 f (64 * 12 + 4 * j) counter
+    f := Fast.lane32 f (64 * 13 + 4 * j) (counter >>> 32)
   f := transpose f
   f := Fast.move f 0 32
   f := Fast.move f 1 33
@@ -494,9 +492,7 @@ def block (f0 : ByteArray) (pieces : Array Piece) (first k : Nat) : ByteArray :=
 number `first` on, as many as there are. With sixteen blocks the chunks are whole, and afterwards word
 `i` of chunk `j`'s value is number `j` of register `32 + i`; with fewer, what is left there is the
 chaining value before the blocks that were not done (the chunk's last). -/
-def chunksOf (f0 : ByteArray) (pieces : Array Piece) (first blocks : Nat) : ByteArray := Id.run do
-  if f0.size < 5120 then
-    return f0
+def chunksOf (f0 : Regs) (pieces : Array Piece) (first blocks : Nat) : Regs := Id.run do
   let mut f := f0
   f := Fast.set32 f 32 iv.w0.toUInt64
   f := Fast.set32 f 33 iv.w1.toUInt64
@@ -511,7 +507,8 @@ def chunksOf (f0 : ByteArray) (pieces : Array Piece) (first blocks : Nat) : Byte
   return f
 
 /-- The value of chunk number `j` of those `chunks` hashed. -/
-def value (f : ByteArray) (j : Nat) : Cv :=
+def value (r : Regs) (j : Nat) : Cv :=
+  let f := Fast.bytes r
   ⟨(Fast.le32 f (64 * 32 + 4 * j)).toUInt32, (Fast.le32 f (64 * 33 + 4 * j)).toUInt32,
     (Fast.le32 f (64 * 34 + 4 * j)).toUInt32, (Fast.le32 f (64 * 35 + 4 * j)).toUInt32,
     (Fast.le32 f (64 * 36 + 4 * j)).toUInt32, (Fast.le32 f (64 * 37 + 4 * j)).toUInt32,
@@ -642,7 +639,7 @@ def Node.bytesBy (n : Node) (length : Nat) (wide : Bool) : ByteArray := Id.run d
   let mut k : UInt64 := 0
   while out.size < length do
     f := Wide.output f n k
-    out := f.copySlice 1024 out out.size 1024
+    out := (Fast.bytes f).copySlice 1024 out out.size 1024
     k := k + 16
   return out.extract 0 length
 
