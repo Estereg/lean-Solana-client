@@ -1,0 +1,24 @@
+name: offline source snapshot
+
+on:
+  push:
+    branches: [validation/source-archive]
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 256e7041cf7cd25c92f84c1ec28ac1fe313870e0
+          persist-credentials: false
+      - name: archive the exact upstream revision
+        run: git archive --format=zip --output=source.zip HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lean-solana-source-256e704
+          path: source.zip
+          retention-days: 1
