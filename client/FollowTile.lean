@@ -40,12 +40,14 @@ structure Slot where
   done : Bool
   /-- no known key signed this slot's shreds: do not search again for each of them -/
   unknown : Bool
-  /-- the missing shreds were asked for by repair (once) -/
+  /-- repair is done with it: it is whole, or was asked for until it was no longer recent -/
   asked : Bool
   /-- some of its shreds came by repair and have not been checked one by one yet -/
   unchecked : Bool
   /-- the leader is the one the schedule names for the slot, not whoever turned out to have signed it -/
   scheduled : Bool
+  /-- when its first shred arrived (ms) -/
+  began : UInt64
   deriving Inhabited
 
 -- The shared table of verified blocks: 256 entries of 256 bytes, indexed by slot.
@@ -100,9 +102,9 @@ def emptyGroup : Group := ⟨ByteArray.empty, Vector.replicate 32 ByteArray.empt
 
 /-- A slot with nothing received yet. If the schedule covers it, its leader is known before any shred arrives,
 and only that key's signature will do. -/
-def newSlot (schedule : ByteArray) (slot : UInt64) : Slot :=
+def newSlot (schedule : ByteArray) (slot now : UInt64) : Slot :=
   let leader := LeaderSchedule.leaderAt schedule slot
-  ⟨slot, leader, Array.replicate 1024 ByteArray.empty, 0, Shred.maxData, Array.emptyWithCapacity 32, false, false, false, false, leader.size == 32⟩
+  ⟨slot, leader, Array.replicate 1024 ByteArray.empty, 0, Shred.maxData, Array.emptyWithCapacity 32, false, false, false, false, leader.size == 32, now⟩
 
 /-- The data shreds `[32 g, 32 g + 32)` of a slot. -/
 def groupData (s : Slot) (g : Nat) : Array ByteArray := Id.run do
@@ -253,6 +255,12 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
   let mut known := ByteArray.empty
   let mut refreshed : UInt64 := 0
   let mut newest : UInt64 := 0
+  -- the schedule, extended as the executor works out the stakes of each epoch to come
+  let mut schedule := cfg.schedule
+  let mut covered := (LeaderSchedule.covers schedule).2
+  let mut extended : UInt64 := 0
+  -- whom repair asks first: those that answered it last time
+  let mut repairPeers : Array RunBlock.Peer := Array.emptyWithCapacity 16
   repeat
     let now ← Sys.nowMs
     if now - refreshed > 3000 then
@@ -262,16 +270,19 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
     if now - checkedWaiting >= 30 then
       -- blocks that are complete and waiting for their parent to be verified
       checkedWaiting := now
-      -- A slot that is still not whole well after it ended: ask for what is missing, once.
+      -- A slot still not whole half a second after its first shred (its shreds take about that long to come):
+      -- turbine brings this node roughly two thirds of each set, now and then too few of one to rebuild it,
+      -- so what is missing is asked for.
       let mut late := slots.size
       for h : i in [0:slots.size] do
         have hi : i < slots.size := h.upper
-        if !slots[i].done && !slots[i].asked && slots[i].slot + 8 <= newest then
+        if !slots[i].done && !slots[i].asked && now - slots[i].began >= 500 then
           late := i
       -- (right after starting, gossip has named nobody to ask yet: the slot waits)
       if h : late < slots.size ∧ snap.count ≠ 0 then
         let s := slots[late]'h.left
-        let mut peers : Array RunBlock.Peer := Array.emptyWithCapacity 16
+        -- those that answered last time are asked first, then others from the directory
+        let mut peers := repairPeers
         let mut at_ := turn * 257
         turn := turn + 1
         for _ in [0:snap.count] do
@@ -280,14 +291,33 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
           let repair := snap.field row Nodes.fRepair
           if peers.size < 16 && repair != 0 && snap.field row Nodes.fShred == cfg.shredVersion then
             peers := peers.push ⟨snap.keys.extract (32 * row) (32 * row + 32), addrIp repair, addrPort repair, 0⟩
-        let (got, _) ← RunBlock.fetchFrom sock cfg.seed cfg.pubkey peers s.slot 0 2500 s.data s.last
+        let (got, asked) ← RunBlock.fetchFrom sock cfg.seed cfg.pubkey peers s.slot 0 800 s.data s.last
         m.add M.blockRequests got.requests
-        let mut next := { s with asked := true }
-        let data := got.block
-        if data.size != 0 then
-          m.add M.slotsRepaired 1
-          next := { next with data := data, count := data.size.toUInt64, last := got.last, unchecked := true, unknown := false }
-          next ← finish m sh.seenBase cfg.spool next (leaders ++ known)
+        -- kept for next time: those that answered, unless some of what they were asked for never came
+        let mut answered : Array RunBlock.Peer := Array.emptyWithCapacity 16
+        for hk : k in [0:asked.size] do
+          let q := asked[k]'hk.upper
+          if q.state == 1 && (got.complete || k >= repairPeers.size) then
+            answered := answered.push q
+        repairPeers := answered
+        -- what came is filed with the rest (checked whole when the block is), and the sets rebuilt; a slot
+        -- still short is asked again while it is recent
+        let mut next := { s with asked := now - s.began >= 3000 }
+        let mut came := 0
+        for hi : i in [0:got.shreds.size] do
+          let p := got.shreds[i]'hi.upper
+          if p.size != 0 && !(arrived next.data i) then
+            next := put next i p (Shred.parse p).flags
+            came := came + 1
+        if came != 0 then
+          next := { next with unchecked := true, unknown := false }
+          let (settled, shreds, sets) := settle next
+          m.add M.shredsRecovered shreds
+          m.add M.setsRecovered sets
+          next ← finish m sh.seenBase cfg.spool settled (leaders ++ known)
+          if next.done then
+            m.add M.slotsRepaired 1
+            next := { next with asked := true }
         slots := slots.set late next h.left
     match ← ring.recv 50 with
     | none => pure ()
@@ -300,20 +330,16 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
       if h.ok && h.version == cfg.shredVersion && h.fecSet % 32 == 0 && h.slot + 48 > newest then
         if h.slot > newest then
           newest := h.slot
-          -- A new slot has begun, so the ones before it are ending: rebuild what they still miss.
-          for i in [0:slots.size] do
-            if hi : i < slots.size then
-              if !slots[i].done && !slots[i].unknown then
-                let (settled, shreds, sets) := settle slots[i]
-                m.add M.shredsRecovered shreds
-                m.add M.setsRecovered sets
-                slots := slots.set i (← finish m sh.seenBase cfg.spool settled (leaders ++ known))
         -- the slot's record: the one it has, or a new one
         let mut at_ := slots.size
         for hr : i in [0:slots.size] do
           if (slots[i]'hr.upper).slot == h.slot then
             at_ := i
-        let mut s := if hi : at_ < slots.size then slots[at_] else newSlot cfg.schedule h.slot
+        if at_ >= slots.size && h.slot >= covered && cfg.stakesDir != "" && now - extended >= 10000 then
+          extended := now
+          schedule ← LeaderSchedule.extend schedule cfg.stakesDir 0
+          covered := (LeaderSchedule.covers schedule).2
+        let mut s := if hi : at_ < slots.size then slots[at_] else newSlot schedule h.slot now
         if hi : at_ >= slots.size ∧ slots.size >= 48 then
           -- make room: the new one takes the place of the oldest
           at_ := 0
@@ -367,26 +393,18 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
           if !accept then
             m.add M.shredsRejected 1
           else
-            let endKnown := s.last < Shred.maxData
             if h.isData then
               s := put s h.index.toNat p h.flags
             else if hc : (h.parentOffset == 32 && h.flags == 32) ∧ h.size.toNat < 32 then
               -- a coding shred of a 32 + 32 set, filed by its position
               group := { group with code := group.code.set h.size.toNat p hc.2, codeCount := group.codeCount + 1 }
             s := { s with groups := if hg : g < groups.size then groups.set g group else groups }
-            -- Rebuild what is missing only once the slot is ending: while it is still arriving, most
-            -- of what is missing is merely late.
-            if h.slot < newest || endKnown then
-              let (next, n) := rebuild s g
-              s := next
-              if n != 0 then
-                m.add M.shredsRecovered n
-                m.add M.setsRecovered 1
-            else if s.last < Shred.maxData then
-              -- the slot's end has just become known: every set gets its chance
-              let (next, shreds, sets) := settle s
-              s := next
-              m.add M.shredsRecovered shreds
-              m.add M.setsRecovered sets
+            -- the set is rebuilt as soon as 32 of its 64 are here: with a third of each set not coming
+            -- by turbine, waiting for the rest would wait for what never comes
+            let (next, n) := rebuild s g
+            s := next
+            if n != 0 then
+              m.add M.shredsRecovered n
+              m.add M.setsRecovered 1
             s ← finish m sh.seenBase cfg.spool s (leaders ++ known)
         slots := if hi : at_ < slots.size then slots.set at_ s else slots.push s

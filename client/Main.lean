@@ -319,13 +319,14 @@ def main : IO Unit := do
     let manifest := Snapshot.parse bytes
     if manifest.error != "" then
       die s!"{stateDir}/manifest.bin: {manifest.error}"
-    schedule := LeaderSchedule.table manifest 0
+    schedule ← LeaderSchedule.extend (LeaderSchedule.table manifest 0) s!"{stateDir}/live" 0
     let (low, high) := LeaderSchedule.covers schedule
-    IO.eprintln s!"leansol: leader schedule for slots {low} to {high - 1}, from the stakes in the snapshot of slot {manifest.slot}"
+    IO.eprintln s!"leansol: leader schedule for slots {low} to {high - 1}, from the stakes in the snapshot of slot {manifest.slot} and those the executor worked out since"
   let cfg : Config :=
     { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule,
       shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout.toUInt32,
-      cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool }
+      cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool,
+      stakesDir := if stateDir != "" then s!"{stateDir}/live" else "" }
   -- the HTTP endpoint is opened here, before forking, so that a port that
   -- is already taken is reported instead of silently missing
   let mut httpFd := noFd

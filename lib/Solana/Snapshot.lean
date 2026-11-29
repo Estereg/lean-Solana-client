@@ -98,6 +98,22 @@ structure EpochStakes where
   voters : Array Voter
   deriving Inhabited
 
+/-- An epoch's stakes as a file (the executor leaves one at each epoch's turn): the epoch, the total, and for
+each validator its vote account, identity, stake, commission, BLS key and fee collector (160 bytes). -/
+def EpochStakes.toBytes (e : EpochStakes) : ByteArray := Id.run do
+  let mut b := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity (16 + 160 * e.voters.size)) e.epoch) e.total
+  for v in e.voters do
+    b := Wire.putU64 (Wire.putU64 (b ++ v.vote ++ v.node) v.stake) v.commission ++ v.bls ++ v.collector
+  return b
+
+def EpochStakes.ofBytes (b : ByteArray) : EpochStakes := Id.run do
+  let mut voters : Array Voter := Array.emptyWithCapacity (b.size / 160)
+  for k in [0:(b.size - 16) / 160] do
+    let o := 16 + 160 * k
+    voters := voters.push ⟨b.extract o (o + 32), b.extract (o + 32) (o + 64), Wire.u64 b (o + 64), b.extract (o + 80) (o + 128),
+      b.extract (o + 128) (o + 160), Wire.u64 b (o + 72)⟩
+  return ⟨Wire.u64 b 0, Wire.u64 b 8, voters⟩
+
 structure Manifest where
   error : String
   slot : UInt64

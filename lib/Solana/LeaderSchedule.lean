@@ -1,3 +1,4 @@
+import Sys
 import Crypto.ChaCha
 import Solana.Snapshot
 
@@ -146,23 +147,29 @@ def draw (voters : Array Snapshot.Voter) (epoch : UInt64) (slots repeat_ : Nat) 
 --   the leaders' identities (32 bytes each, in schedule order),
 --   and two bytes for each run of four slots: which of them leads it.
 
-/-- The schedules of every epoch whose stakes the manifest records. `what` chooses what is kept for each
-leader: 0 its identity, 1 its vote account, 2 the address that collects its block fees. -/
+/-- One epoch's part of a table: its schedule over the `slots` slots from `first`, from its stakes. `what`
+chooses what is kept for each leader: 0 its identity, 1 its vote account, 2 the address that collects its
+block fees. -/
+def entry (e : Snapshot.EpochStakes) (first slots : UInt64) (what : Nat) : ByteArray := Id.run do
+  let order := sorted e.voters
+  if order.size == 0 || order.size >= 65536 then
+    return ByteArray.empty
+  let picks := draw e.voters e.epoch slots.toNat run
+  if picks.size == 0 then
+    return ByteArray.empty
+  let mut t := Wire.putU64 (Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 300000) e.epoch) first) slots) order.size.toUInt64
+  for v in order do
+    t := t ++ (if what == 1 then v.vote else if what == 2 && v.collector.size == 32 then v.collector else v.node)
+  for p in picks do
+    t := Wire.putU16 t p.toUInt64
+  return t
+
+/-- The schedules of every epoch whose stakes the manifest records. -/
 def table (m : Snapshot.Manifest) (what : Nat) : ByteArray := Id.run do
   let mut t := ByteArray.emptyWithCapacity 1200000
   for e in m.epochStakes do
-    let order := sorted e.voters
-    if m.slotsPerEpoch != 0 && e.epoch >= m.firstNormalEpoch && order.size != 0 && order.size < 65536 then
-      let picks := draw e.voters e.epoch m.slotsPerEpoch.toNat run
-      if picks.size != 0 then
-        t := Wire.putU64 t e.epoch
-        t := Wire.putU64 t (m.firstNormalSlot + (e.epoch - m.firstNormalEpoch) * m.slotsPerEpoch)
-        t := Wire.putU64 t m.slotsPerEpoch
-        t := Wire.putU64 t order.size.toUInt64
-        for v in order do
-          t := t ++ (if what == 1 then v.vote else if what == 2 && v.collector.size == 32 then v.collector else v.node)
-        for p in picks do
-          t := Wire.putU16 t p.toUInt64
+    if m.slotsPerEpoch != 0 && e.epoch >= m.firstNormalEpoch then
+      t := t ++ entry e (m.firstNormalSlot + (e.epoch - m.firstNormalEpoch) * m.slotsPerEpoch) m.slotsPerEpoch what
   return t
 
 /-- The identity that leads `slot` according to the table, or nothing if the table does not cover the slot. -/
@@ -192,5 +199,29 @@ def covers (t : ByteArray) : UInt64 × UInt64 := Id.run do
       high := first + slots
     o := Wire.skipN t (Wire.skipN t (o + 32) (Wire.u64 t (o + 24)) 32) (slots / run.toUInt64) 2
   return (low, high)
+
+/-- The newest epoch the table holds: its number, first slot and length (zeros if it holds none). -/
+def last (t : ByteArray) : UInt64 × UInt64 × UInt64 := Id.run do
+  let mut o := 0
+  let mut found : UInt64 × UInt64 × UInt64 := (0, 0, 0)
+  while t.size >= 32 && o <= t.size - 32 do
+    let slots := Wire.u64 t (o + 16)
+    if found.2.2 == 0 || Wire.u64 t o > found.1 then
+      found := (Wire.u64 t o, Wire.u64 t (o + 8), slots)
+    o := Wire.skipN t (Wire.skipN t (o + 32) (Wire.u64 t (o + 24)) 32) (slots / run.toUInt64) 2
+  return found
+
+/-- The table with the schedules of the epochs after its newest whose stakes are in `dir`, as the executor
+leaves them at each epoch's turn (`stakes-EPOCH.bin`): a node that runs for days goes on knowing who leads. -/
+def extend (t : ByteArray) (dir : String) (what : Nat) : IO ByteArray := do
+  let mut out := t
+  for _ in [0:4] do
+    let (epoch, first, slots) := last out
+    let b ← if slots == 0 then pure ByteArray.empty else Sys.readFile s!"{dir}/stakes-{epoch + 1}.bin" 0x1000000
+    let stakes := Snapshot.EpochStakes.ofBytes b
+    if b.size < 16 || stakes.epoch != epoch + 1 then
+      break
+    out := out ++ entry stakes (first + slots) slots what
+  return out
 
 end LeaderSchedule

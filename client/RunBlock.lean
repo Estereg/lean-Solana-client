@@ -192,7 +192,7 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
       let mut sent := 0
       for h2 : i in [first:last + 1] do
         have hi : i < Shred.maxData := by have : i < last + 1 := h2.upper; omega
-        if shreds[i].size == 0 && sent < 400 && now - asked[i] >= 700 then
+        if shreds[i].size == 0 && sent < 400 && now - asked[i] >= 200 then
           asked := asked.set i now
           -- prefer peers that have answered; fall back to the rest
           let mut chosen := peers.size
@@ -247,7 +247,7 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
               if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (last >= Shred.maxData || h.index.toNat >= first) then
                 shreds := shreds.set h.index.toNat p (by exact hi.right)
                 have_ := have_ + 1
-        if (← Sys.nowMs) >= listenUntil then
+        if (← Sys.nowMs) >= listenUntil || (last < Shred.maxData && have_ >= wanted.toUInt64) then
           break
     for k in [0:peers.size] do
       if h : k < peers.size then
