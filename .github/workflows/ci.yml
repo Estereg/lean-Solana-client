@@ -18,6 +18,7 @@ jobs:
       - name: build without a C compiler
         run: make CC=/bin/false
       - run: make test
+      - run: python3 tests/runner_timeout.py
       - name: a Lean program calls the token programs, from the command line
         run: examples/amm.sh > build/amm.out && grep -q 'units     4,690 of 200,000' build/amm.out
       - name: a block of mainnet verifies offline
