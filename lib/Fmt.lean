@@ -42,15 +42,34 @@ def rate (bytesPerSec : UInt64) : String :=
 
 /-- A horizontal bar of `width` cells filled in proportion to `value / max`. -/
 def bar (value max : UInt64) (width : Nat) : String := Id.run do
-  let cells : Nat := if max == 0 then 0 else (value * width.toUInt64 * 8 / max).toNat
+  -- Clamp before scaling. Use the cheap product when it fits, otherwise
+  -- accumulate the fraction without overflowing UInt64.
+  let scale := width.toUInt64 * 8
+  let mut cells : UInt64 := 0
+  if max != 0 && scale != 0 then
+    if value >= max then
+      cells := scale
+    else if value <= 0xFFFFFFFFFFFFFFFF / scale then
+      cells := value * scale / max
+    else
+      let mut rest : UInt64 := 0
+      let gap := max - value
+      for _ in [0:width] do
+        for _ in [0:8] do
+          if rest >= gap then
+            rest := rest - gap
+            cells := cells + 1
+          else
+            rest := rest + value
   let mut s := ""
-  for i in [0:width] do
-    let fill := if cells >= (i + 1) * 8 then 8 else if cells > i * 8 then cells - i * 8 else 0
+  for _ in [0:width] do
+    let fill := min cells 8
+    cells := cells - fill
     -- U+2588 is the full block; U+2589..U+258F get progressively narrower
     if fill == 0 then
       s := s.push ' '
     else
-      s := s.push (Char.ofNat (0x2590 - fill))
+      s := s.push (Char.ofNat (0x2590 - fill.toNat))
   return s
 
 end Fmt
