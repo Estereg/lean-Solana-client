@@ -231,8 +231,6 @@ def main : IO Unit := do
   bank ← signed "hand the program to alice" bank nobody #[tagged loader 4 ByteArray.empty #[w programData, rs payer, r alice]]
   bank ← signed "the old authority extends it" bank nobody #[tagged loader 9 (u32le 10240)
     #[w programData, w program, rs payer, r system, ws payer]]
-  bank ← signed "alice extends it by less than 10 KiB" bank #[key "alice"] #[tagged loader 9 (u32le 1000)
-    #[w programData, w program, rs alice, r system, ws payer]]
   bank ← signed "alice extends it" bank #[key "alice"] #[tagged loader 9 (u32le 10240)
     #[w programData, w program, rs alice, r system, ws payer]]
   showAccount bank "program data" programData

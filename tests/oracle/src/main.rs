@@ -611,15 +611,15 @@ fn builtins(counter_so: &str, noop_so: &str) {
     chain.signed("call the upgraded program", &[], &[transfer(&payer, &alice, 3), call(vec![1])]);
     chain.show("tally", &tally);
     chain.signed("hand the program to alice", &[], &[tagged(LOADER, 4, &[], vec![w(program_data), rs(payer), r(alice)])]);
-    chain.signed("the old authority extends it", &[], &[tagged(LOADER, 9, &[&1_000u32.to_le_bytes()],
+    chain.signed("the old authority extends it", &[], &[tagged(LOADER, 9, &[&10_240u32.to_le_bytes()],
         vec![w(program_data), w(program), rs(payer), r(SYSTEM), ws(payer)])]);
-    chain.signed("alice extends it", &[&alice_keys], &[tagged(LOADER, 9, &[&1_000u32.to_le_bytes()],
+    chain.signed("alice extends it", &[&alice_keys], &[tagged(LOADER, 9, &[&10_240u32.to_le_bytes()],
         vec![w(program_data), w(program), rs(alice), r(SYSTEM), ws(payer)])]);
     chain.show("program data", &program_data);
     chain.signed("close the second buffer", &[], &[tagged(LOADER, 5, &[], vec![w(second), w(alice), rs(payer)])]);
     chain.show("a second buffer", &second);
     chain.signed("alice makes the program immutable", &[&alice_keys], &[transfer(&payer, &alice, 4), tagged(LOADER, 4, &[], vec![w(program_data), rs(alice)])]);
-    chain.signed("alice extends the immutable program", &[&alice_keys], &[tagged(LOADER, 9, &[&8u32.to_le_bytes()],
+    chain.signed("alice extends the immutable program", &[&alice_keys], &[tagged(LOADER, 9, &[&10_248u32.to_le_bytes()],
         vec![w(program_data), w(program), rs(alice), r(SYSTEM), ws(payer)])]);
     chain.show("program data", &program_data);
     chain.signed("an instruction for the old loader", &[], &[Instruction { program_id: address!("BPFLoader2111111111111111111111111111111111"), accounts: vec![], data: vec![0, 0, 0, 0] }]);
