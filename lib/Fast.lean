@@ -144,7 +144,7 @@ def anyShift : Bool := cpuBits &&& 0x100 != 0
 -- 0 ("this machine will not run it") and whoever asked carries on the way it would on such a machine.
 
 /-- Makes `code`'s bytes executable: the address of a copy of them that the processor may run, or 0 if it
-may not. -/
+may not (including when the process has reached its executable mapping budget). -/
 def codeLoad (code : ByteArray) : UInt64 := if code.size == 0 then 0 else 0
 
 /-- Calls the code at `entry` (an address inside something `codeLoad` returned) with the addresses of the
