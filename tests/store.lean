@@ -1,4 +1,5 @@
 import Solana.Accounts
+import Solana.ReplayState
 import Crypto.Sha256
 
 /-! The accounts store: a log and a hash index, filled, closed and reopened.
@@ -141,3 +142,39 @@ def main : IO Unit := do
   IO.println s!"resume trims and appends: {trimmed == committed && !flushed.failed && !final.failed && (← final.recordAt ByteArray.empty finalLoc) == newer}"
   Sys.close final.fd
   IO.println s!"invalid descriptor: sync {← Sys.sync 0xFFFFFFFFFFFFFFFF}, truncate {← Sys.truncate 0xFFFFFFFFFFFFFFFF 0}"
+  -- Metadata from turns beyond the saved checkpoint must not affect recovery.
+  let meta := s!"{dir}/epochs"
+  Sys.mkdir meta
+  for epoch in [1:15] do
+    Sys.unlink (ReplayState.stakesPath meta epoch.toUInt64)
+    Sys.unlink (ReplayState.rewardsPath meta epoch.toUInt64)
+  Sys.unlink s!"{meta}/rewards.bin"
+  let mut storedEpochs := true
+  for e in [2:14] do
+    let stake : Snapshot.EpochStakes := ⟨e.toUInt64, e.toUInt64 * 100, #[]⟩
+    storedEpochs := storedEpochs && (← Sys.writeFileAtomic (ReplayState.stakesPath meta e.toUInt64) (ReplayState.stakesBytes stake))
+  let initial : Array Snapshot.EpochStakes := #[⟨1, 100, #[]⟩]
+  let (restored, why) ← ReplayState.restoreStakes meta initial 12
+  IO.println s!"restore beyond eight epochs: {storedEpochs && why == "" && restored.size == 12}, future turns ignored {if h : 11 < restored.size then restored[11].epoch == 12 else false}"
+  Sys.unlink (ReplayState.stakesPath meta 5)
+  let (_, missing) ← ReplayState.restoreStakes meta initial 12
+  IO.println s!"missing epoch metadata refused: {missing != ""}"
+  let _ ← Sys.writeFileAtomic (ReplayState.stakesPath meta 5) (ReplayState.stakesBytes ⟨6, 600, #[]⟩)
+  let (_, wrong) ← ReplayState.restoreStakes meta initial 12
+  IO.println s!"wrong epoch metadata refused: {wrong != ""}"
+  let _ ← Sys.writeFileAtomic (ReplayState.stakesPath meta 5) (ByteArray.emptyWithCapacity 0)
+  let (_, incomplete) ← ReplayState.restoreStakes meta initial 12
+  IO.println s!"incomplete epoch metadata refused: {incomplete != ""}"
+  let mut reward := Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 80) 2) 0) 1
+  for _ in [0:56] do
+    reward := reward.push 9
+  let _ ← Sys.writeFileAtomic (ReplayState.rewardsPath meta 10) reward
+  let _ ← Sys.writeFileAtomic (ReplayState.rewardsPath meta 11) ByteArray.empty
+  let savedRewards ← ReplayState.restoreRewards meta 10 1
+  IO.println s!"epoch-specific rewards restored: {savedRewards.error == "" && savedRewards.rows.size == 56}"
+  let laterRewards ← ReplayState.restoreRewards meta 11 1
+  IO.println s!"bad epoch-specific rewards refused: {laterRewards.error != ""}"
+  let _ ← Sys.writeFileAtomic s!"{meta}/rewards.bin" reward
+  let legacy ← ReplayState.restoreRewards meta 14 1
+  let ambiguous ← ReplayState.restoreRewards meta 9 1
+  IO.println s!"legacy rewards: {legacy.error == ""}, ambiguous legacy refused {ambiguous.error != ""}"

@@ -1,0 +1,9 @@
+valid rewards: true
+partition count mismatch: true
+short row: true
+missing header: true
+first partition starts at zero: true
+partitions ordered: true
+all rows covered: true
+partitions within rows: true
+stakes round trip: true
