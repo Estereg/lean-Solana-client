@@ -39,7 +39,7 @@ def extension (kind : Nat) (body : ByteArray) : ByteArray := be16 ByteArray.empt
 def number (b : ByteArray) (o width : Nat) : Nat := Id.run do
   let mut v : UInt32 := 0
   for i in [0:width] do
-    v := (v <<< 8) ||| (if o + i < b.size then b[o + i]!.toUInt32 else 0)
+    v := (v <<< 8) ||| (if h : o + i < b.size then b[o + i].toUInt32 else 0)
   return v.toNat
 
 /-- The body of the extension of this kind in a list of extensions (kind, length, body, ...), or empty. -/
@@ -169,11 +169,11 @@ parameters, a request for the client's certificate, its own certificate and sign
 def Session.answer (s : Session) (m seed identity : ByteArray) : Session × ByteArray × ByteArray := Id.run do
   let nothing := ByteArray.empty
   let body := m.extract 4 m.size
-  if m.size < 44 || m[0]! != 1 then
+  if m.size < 44 || number m 0 1 != 1 then
     return (s.fail "the client's first message is not a hello", nothing, nothing)
-  let suitesAt := 35 + body[34]!.toNat
+  let suitesAt := 35 + number body 34 1
   let afterSuites := suitesAt + 2 + number body suitesAt 2
-  let extensionsAt := afterSuites + 1 + (if afterSuites < body.size then body[afterSuites]!.toNat else 0)
+  let extensionsAt := afterSuites + 1 + number body afterSuites 1
   let extensions := body.extract (extensionsAt + 2) (extensionsAt + 2 + number body extensionsAt 2)
   -- its key share for the one group spoken here
   let shares := extensionIn extensions 51
@@ -211,7 +211,7 @@ def Session.take (s : Session) (m seed identity : ByteArray) : Session × ByteAr
   let nothing := ByteArray.empty
   if m.size < 4 || s.stage >= 2 then
     return (s.fail "a handshake message out of place", nothing, nothing)
-  let kind := m[0]!
+  let kind := number m 0 1
   let body := m.extract 4 m.size
   if s.server && s.stage == 0 then
     return s.answer m seed identity
@@ -219,7 +219,7 @@ def Session.take (s : Session) (m seed identity : ByteArray) : Session × ByteAr
     -- ServerHello: version, random, the session id echoed, the cipher suite, extensions with its key share
     if kind != 2 || body.size < 40 then
       return (s.fail "the server's first message is not a hello", nothing, nothing)
-    let o := 35 + body[34]!.toNat
+    let o := 35 + number body 34 1
     let share := extensionIn (body.extract (o + 5) body.size) 51
     if number body o 2 != 0x1301 || number share 0 2 != 0x001d || share.size != 36 then
       return (s.fail "the server chose a cipher or a group that is not offered", nothing, nothing)

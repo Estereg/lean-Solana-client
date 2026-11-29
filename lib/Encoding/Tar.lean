@@ -26,10 +26,11 @@ def invalid : Header := ⟨0, "", 0⟩
 def maxSize : Nat := 0x1000000000000
 
 /-- An octal number in a field of `n` bytes, ended by a space or a zero byte. -/
-def octal (b : ByteArray) (o n : Nat) : Nat := Id.run do
+def octal (b : ByteArray) (o n : Nat) (h : o + n ≤ b.size) : Nat := Id.run do
   let mut v : UInt64 := 0
-  for i in [0:n] do
-    let c := b[o + i]!
+  for h : i in [0:n] do
+    have : i < n := h.upper
+    let c := b[o + i]'(by omega)
     if c >= 48 && c <= 55 then
       v := v * 8 + (c - 48).toUInt64
     else if c != 32 || v != 0 then
@@ -37,48 +38,54 @@ def octal (b : ByteArray) (o n : Nat) : Nat := Id.run do
   return v.toNat
 
 /-- A size field: octal, or, if its first byte has the top bit set, a big-endian binary number. -/
-def number (b : ByteArray) (o n : Nat) : Nat := Id.run do
-  if b[o]! &&& 0x80 == 0 then
-    return octal b o n
-  let mut v := (b[o]! &&& 0x7F).toNat
-  for i in [1:n] do
+def number (b : ByteArray) (o n : Nat) (h : 0 < n ∧ o + n ≤ b.size) : Nat := Id.run do
+  if b[o]'(by omega) &&& 0x80 == 0 then
+    return octal b o n h.2
+  let mut v := (b[o]'(by omega) &&& 0x7F).toNat
+  for h : i in [1:n] do
+    have : i < n := h.upper
     if v > maxSize then
       return v
-    v := v * 256 + b[o + i]!.toNat
+    v := v * 256 + (b[o + i]'(by omega)).toNat
   return v
 
 /-- The text in a field of at most `n` bytes, up to the first zero byte. -/
-def text (b : ByteArray) (o n : Nat) : String := Id.run do
+def text (b : ByteArray) (o n : Nat) (h : o + n ≤ b.size) : String := Id.run do
   let mut stop := o
-  while stop < o + n && b[stop]! != 0 do
-    stop := stop + 1
+  for h : i in [o:o + n] do
+    have : i < o + n := h.upper
+    if b[i]'(by omega) == 0 then
+      break
+    stop := i + 1
   return String.fromUTF8! (b.extract o stop)
 
 /-- Reads the header block at `o`; the block must be there (`o + 512 ≤ b.size`). -/
 def header (b : ByteArray) (o : Nat) : Header := Id.run do
-  if o + 512 > b.size then
+  if h : 512 ≤ b.size ∧ o ≤ b.size - 512 then
+    -- the checksum is the sum of the block's bytes with the checksum field itself read as spaces
+    let mut sum : UInt64 := 0
+    let mut zero := true
+    for h : i in [0:512] do
+      have : i < 512 := h.upper
+      let c := b[o + i]'(by omega)
+      if c != 0 then
+        zero := false
+      sum := sum + (if i >= 148 && i < 156 then 32 else c.toUInt64)
+    if zero then
+      return ⟨3, "", 0⟩
+    let size := number b (o + 124) 12 (by omega)
+    if octal b (o + 148) 8 (by omega) != sum.toNat || size > maxSize then
+      return invalid
+    let kind := b[o + 156]'(by omega)
+    let short := text b o 100 (by omega)
+    -- the "ustar" format keeps the front of a long path in a second field
+    let front := if Wire.eqAt b (o + 257) "ustar".toUTF8 0 5 && b[o + 345]'(by omega) != 0 && b[o + 263]'(by omega) == 48 then text b (o + 345) 155 (by omega) ++ "/" else ""
+    if kind == 48 || kind == 0 then
+      return ⟨1, front ++ short, size⟩
+    -- directories and links carry no bytes; everything else (long names, extended attributes) is skipped with its content
+    return ⟨2, front ++ short, if kind >= 49 && kind <= 54 then 0 else size⟩
+  else
     return invalid
-  -- the checksum is the sum of the block's bytes with the checksum field itself read as spaces
-  let mut sum : UInt64 := 0
-  let mut zero := true
-  for i in [0:512] do
-    let c := b[o + i]!
-    if c != 0 then
-      zero := false
-    sum := sum + (if i >= 148 && i < 156 then 32 else c.toUInt64)
-  if zero then
-    return ⟨3, "", 0⟩
-  let size := number b (o + 124) 12
-  if octal b (o + 148) 8 != sum.toNat || size > maxSize then
-    return invalid
-  let kind := b[o + 156]!
-  let short := text b o 100
-  -- the "ustar" format keeps the front of a long path in a second field
-  let front := if Wire.eqAt b (o + 257) "ustar".toUTF8 0 5 && b[o + 345]! != 0 && b[o + 263]! == 48 then text b (o + 345) 155 ++ "/" else ""
-  if kind == 48 || kind == 0 then
-    return ⟨1, front ++ short, size⟩
-  -- directories and links carry no bytes; everything else (long names, extended attributes) is skipped with its content
-  return ⟨2, front ++ short, if kind >= 49 && kind <= 54 then 0 else size⟩
 
 /-- How many bytes a file of `size` bytes takes in the archive after its header. -/
 def padded (size : Nat) : Nat :=

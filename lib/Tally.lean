@@ -15,9 +15,10 @@ def create (capacity : Nat) : Tally :=
 /-- Counts one more occurrence of `k`. -/
 def add (t : Tally) (k : UInt64) : Tally := Id.run do
   let ⟨keys, counts⟩ := t
-  for i in [0:keys.size] do
-    if keys[i]! == k && i < counts.size then
-      return ⟨keys, counts.set! i (counts[i]! + 1)⟩
+  for h : i in [0:keys.size] do
+    if keys[i]'h.upper == k then
+      if h2 : i < counts.size then
+        return ⟨keys, counts.set i (counts[i] + 1)⟩
   return ⟨keys.push k, counts.push 1⟩
 
 /-- Indices of the entries, most frequent first (ties: first seen first). -/
@@ -27,14 +28,16 @@ def order (t : Tally) : Array Nat := Id.run do
   for _ in [0:left.size] do
     let mut best := left.size
     let mut bestCount : UInt64 := 0
-    for j in [0:left.size] do
-      if left[j]! > bestCount then
+    for h : j in [0:left.size] do
+      let c := left[j]'h.upper
+      if c > bestCount then
         best := j
-        bestCount := left[j]!
-    if best >= left.size then
+        bestCount := c
+    if h : best < left.size then
+      out := out.push best
+      left := left.set best 0
+    else
       break
-    out := out.push best
-    left := left.set! best 0
   return out
 
 end Tally
