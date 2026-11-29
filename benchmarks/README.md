@@ -19,3 +19,8 @@ process startup and input construction; they are not network or replay throughpu
 benchmarks. They do not compare against Agave or Firedancer. Use the same machine,
 fixture and verified output for any external comparison. Do not infer validator-wide
 speedups from these measurements. No network, identity, stake or funds are used.
+
+The microbenchmarks workflow compares the proposed merge revision with the exact
+pull request base revision when relevant files change, and uploads the JSON
+report. Output mismatches and execution errors fail CI; timing changes are
+reported, not treated as pass/fail thresholds on shared runners.
