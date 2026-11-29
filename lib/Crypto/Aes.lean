@@ -22,8 +22,8 @@ namespace Aes
 @[inline] def double (b : UInt8) : UInt8 := (b <<< 1) ^^^ (if b &&& 0x80 != 0 then 0x1b else 0)
 
 /-- The substitution: each byte's inverse in that field, then a fixed shuffle of its bits. -/
-def sbox : ByteArray := Id.run do
-  let mut table := Fast.zeroed 256 256
+def sbox : Vector UInt8 256 := Id.run do
+  let mut table : Vector UInt8 256 := Vector.replicate 256 0
   let mut p : UInt8 := 1
   let mut q : UInt8 := 1
   for _ in [0:255] do
@@ -34,63 +34,79 @@ def sbox : ByteArray := Id.run do
     q := q ^^^ (q <<< 4)
     q := q ^^^ (if q &&& 0x80 != 0 then 0x09 else 0)
     let x := q ^^^ ((q <<< 1) ||| (q >>> 7)) ^^^ ((q <<< 2) ||| (q >>> 6)) ^^^ ((q <<< 3) ||| (q >>> 5)) ^^^ ((q <<< 4) ||| (q >>> 4))
-    table := table.set! p.toNat (x ^^^ 0x63)
-  return table.set! 0 0x63
+    table := table.set p.toNat (x ^^^ 0x63) p.toNat_lt
+  return table.set 0 0x63
+
+/-- One byte substituted. -/
+@[inline] def sub (b : UInt8) : UInt8 := sbox[b.toNat]'b.toNat_lt
+
+/-- Four bytes as a word, the first the least significant: a column of the state, or a word of a round key. -/
+@[inline] def pack (a b c d : UInt8) : UInt32 := a.toUInt32 ||| (b.toUInt32 <<< 8) ||| (c.toUInt32 <<< 16) ||| (d.toUInt32 <<< 24)
+
+/-- Word `i` of `b`'s bytes from `o` (zero past the end). -/
+@[inline] def word (b : ByteArray) (o i : Nat) : UInt32 := (Fast.le32 b (o + 4 * i)).toUInt32
 
 /-- The eleven round keys of a 16-byte key, 176 bytes (none for a key too short). -/
 def roundKeys (key : ByteArray) : ByteArray := Id.run do
   if key.size < 16 then
     return ByteArray.empty
-  let mut w := key.copySlice 0 (Fast.zeroed 176 176) 0 16
+  let mut w0 := word key 0 0
+  let mut w1 := word key 0 1
+  let mut w2 := word key 0 2
+  let mut w3 := word key 0 3
+  let mut out := ByteArray.emptyWithCapacity 176
   let mut constant : UInt8 := 1
-  for i in [4:44] do
-    let mut a := w[4 * i - 4]!
-    let mut b := w[4 * i - 3]!
-    let mut c := w[4 * i - 2]!
-    let mut d := w[4 * i - 1]!
-    if i % 4 == 0 then
-      let first := a
-      a := sbox[b.toNat]! ^^^ constant
-      b := sbox[c.toNat]!
-      c := sbox[d.toNat]!
-      d := sbox[first.toNat]!
+  for round in [0:11] do
+    if round > 0 then
+      -- the last word turned by a byte and substituted, with the round's constant
+      w0 := w0 ^^^ pack (sub (w3 >>> 8).toUInt8 ^^^ constant) (sub (w3 >>> 16).toUInt8) (sub (w3 >>> 24).toUInt8) (sub w3.toUInt8)
+      w1 := w1 ^^^ w0
+      w2 := w2 ^^^ w1
+      w3 := w3 ^^^ w2
       constant := double constant
-    w := (((w.set! (4 * i) (w[4 * i - 16]! ^^^ a)).set! (4 * i + 1) (w[4 * i - 15]! ^^^ b)).set! (4 * i + 2) (w[4 * i - 14]! ^^^ c)).set! (4 * i + 3) (w[4 * i - 13]! ^^^ d)
-  return w
+    out := Fast.push32 (Fast.push32 (Fast.push32 (Fast.push32 out w0.toUInt64) w1.toUInt64) w2.toUInt64) w3.toUInt64
+  return out
+
+/-- A column of the next round's state, before its round key: byte r substituted from column r of these
+(each row taken from r columns on), then mixed, every byte twice itself, thrice the next, and the other
+two (not in the last round). -/
+@[inline] def column (c0 c1 c2 c3 : UInt32) (last : Bool) : UInt32 :=
+  let a := sub c0.toUInt8
+  let b := sub (c1 >>> 8).toUInt8
+  let c := sub (c2 >>> 16).toUInt8
+  let d := sub (c3 >>> 24).toUInt8
+  if last then pack a b c d
+  else
+    let all := a ^^^ b ^^^ c ^^^ d
+    pack (a ^^^ all ^^^ double (a ^^^ b)) (b ^^^ all ^^^ double (b ^^^ c)) (c ^^^ all ^^^ double (c ^^^ d)) (d ^^^ all ^^^ double (d ^^^ a))
 
 /-- One block encrypted: the 16 bytes at `from_` in `block`, under round keys `keys` (zeros if there is no
 such block, or not all the keys). -/
 def encrypt (keys block : ByteArray) (from_ : Nat) : ByteArray := Id.run do
-  let mut s := Fast.zeroed 16 16
   if keys.size < 176 || block.size < 16 || from_ > block.size - 16 then
-    return s
-  for i in [0:16] do
-    s := s.set! i (block[from_ + i]! ^^^ keys[i]!)
+    return Fast.zeroed 16 16
+  -- the state as four columns
+  let mut s0 := word block from_ 0 ^^^ word keys 0 0
+  let mut s1 := word block from_ 1 ^^^ word keys 0 1
+  let mut s2 := word block from_ 2 ^^^ word keys 0 2
+  let mut s3 := word block from_ 3 ^^^ word keys 0 3
   for round in [1:11] do
-    let mut t := Fast.zeroed 16 16
-    for column in [0:4] do
-      -- substituted, with row r taken from r columns on
-      let a := sbox[s[4 * column]!.toNat]!
-      let b := sbox[s[(4 * column + 5) % 16]!.toNat]!
-      let c := sbox[s[(4 * column + 10) % 16]!.toNat]!
-      let d := sbox[s[(4 * column + 15) % 16]!.toNat]!
-      let o := 4 * column
-      if round == 10 then
-        t := (((t.set! o a).set! (o + 1) b).set! (o + 2) c).set! (o + 3) d
-      else
-        -- each column mixed: every byte twice itself, thrice the next, and the other two
-        let all := a ^^^ b ^^^ c ^^^ d
-        t := (((t.set! o (a ^^^ all ^^^ double (a ^^^ b))).set! (o + 1) (b ^^^ all ^^^ double (b ^^^ c))).set! (o + 2) (c ^^^ all ^^^ double (c ^^^ d))).set! (o + 3) (d ^^^ all ^^^ double (d ^^^ a))
-    for i in [0:16] do
-      s := s.set! i (t[i]! ^^^ keys[16 * round + i]!)
-  return s
+    let t0 := column s0 s1 s2 s3 (round == 10) ^^^ word keys (16 * round) 0
+    let t1 := column s1 s2 s3 s0 (round == 10) ^^^ word keys (16 * round) 1
+    let t2 := column s2 s3 s0 s1 (round == 10) ^^^ word keys (16 * round) 2
+    let t3 := column s3 s0 s1 s2 (round == 10) ^^^ word keys (16 * round) 3
+    s0 := t0
+    s1 := t1
+    s2 := t2
+    s3 := t3
+  return Fast.push32 (Fast.push32 (Fast.push32 (Fast.push32 (ByteArray.emptyWithCapacity 16) s0.toUInt64) s1.toUInt64) s2.toUInt64) s3.toUInt64
 
 -- ------------------------------------------------------------------- GCM
 
 @[inline] def be64 (b : ByteArray) (o : Nat) : UInt64 := Id.run do
   let mut v : UInt64 := 0
   for i in [0:8] do
-    v := (v <<< 8) ||| (if o + i < b.size then b[o + i]!.toUInt64 else 0)
+    v := (v <<< 8) ||| (if h : o + i < b.size then b[o + i].toUInt64 else 0)
   return v
 
 def putBe64 (b : ByteArray) (v : UInt64) : ByteArray := Id.run do
@@ -134,14 +150,14 @@ def stream (keys nonce data : ByteArray) : ByteArray := Id.run do
   if nonce.size < 12 then
     return ByteArray.empty
   let mut out := ByteArray.emptyWithCapacity (data.size + 16)
-  let mut counter := Fast.push32 nonce 0
+  let start := nonce.extract 0 12
   for block in [0:(data.size + 15) / 16] do
     let n := block + 2
-    counter := (((counter.set! 12 (n >>> 24).toUInt8).set! 13 (n >>> 16).toUInt8).set! 14 (n >>> 8).toUInt8).set! 15 n.toUInt8
-    let pad := encrypt keys counter 0
-    for i in [0:16] do
-      if 16 * block + i < data.size then
-        out := out.push (data[16 * block + i]! ^^^ pad[i]!)
+    let pad := encrypt keys ((((start.push (n >>> 24).toUInt8).push (n >>> 16).toUInt8).push (n >>> 8).toUInt8).push n.toUInt8) 0
+    for h : i in [0:pad.size] do
+      have : i < pad.size := h.upper
+      if inside : 16 * block + i < data.size then
+        out := out.push (data[16 * block + i] ^^^ pad[i])
   return out
 
 /-- The 16-byte tag over `extra` and the ciphertext `sealed`, for a 12-byte nonce (none for one too short). -/
@@ -149,7 +165,7 @@ def tag (keys nonce extra sealed : ByteArray) : ByteArray :=
   if nonce.size < 12 then ByteArray.empty else
   let h := encrypt keys (Fast.zeroed 16 16) 0
   let (yh, yl) := digest (be64 h 0) (be64 h 8) extra sealed
-  let mask := encrypt keys ((Fast.push32 nonce 0).set! 15 1) 0
+  let mask := encrypt keys (((Fast.push32 nonce 0).extract 0 15).push 1) 0
   putBe64 (putBe64 (ByteArray.emptyWithCapacity 16) (yh ^^^ be64 mask 0)) (yl ^^^ be64 mask 8)
 
 /-- Seals `plain` under the round keys and a 12-byte nonce, vouching for `extra` too: the ciphertext, then the tag. -/
