@@ -15,3 +15,10 @@ read-only reopen: true, suffix preserved true
 incomplete saved boundary rejected: true, file preserved true
 resume trims and appends: true
 invalid descriptor: sync false, truncate false
+restore beyond eight epochs: true, future turns ignored true
+missing epoch metadata refused: true
+wrong epoch metadata refused: true
+incomplete epoch metadata refused: true
+epoch-specific rewards restored: true
+bad epoch-specific rewards refused: true
+legacy rewards: true, ambiguous legacy refused true

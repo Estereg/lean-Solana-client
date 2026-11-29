@@ -10,6 +10,7 @@ import Solana.LtHash
 import Solana.LeaderSchedule
 import Solana.Alpenglow
 import Solana.Epoch
+import Solana.ReplayState
 import RunBlock
 
 /-!
@@ -750,22 +751,6 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
     data := data.set 80 0 h.right
   return (writes.push { record with data := data }, created)
 
-/-- An epoch's stakes as `turn` worked them out, for a file: the epoch, the total, and for each validator
-its vote account, identity, stake, commission, BLS key and fee collector (160 bytes). -/
-def stakesBytes (e : Snapshot.EpochStakes) : ByteArray := Id.run do
-  let mut b := u64 e.epoch ++ u64 e.total
-  for v in e.voters do
-    b := b ++ v.vote ++ v.node ++ u64 v.stake ++ u64 v.commission ++ v.bls ++ v.collector
-  return b
-
-def stakesOfBytes (b : ByteArray) : Snapshot.EpochStakes := Id.run do
-  let mut voters : Array Snapshot.Voter := Array.emptyWithCapacity (b.size / 160)
-  for k in [0:(b.size - 16) / 160] do
-    let o := 16 + 160 * k
-    voters := voters.push ⟨b.extract o (o + 32), b.extract (o + 32) (o + 64), Wire.u64 b (o + 64), b.extract (o + 80) (o + 128),
-      b.extract (o + 128) (o + 160), Wire.u64 b (o + 72)⟩
-  return ⟨Wire.u64 b 0, Wire.u64 b 8, voters⟩
-
 def bankMagic : ByteArray := "LSBANK01".toUTF8
 
 /-- The chain as of one block: what the bank carries from block to block, the accounts aside. Executing a
@@ -1504,23 +1489,18 @@ def main : IO Unit := do
     let keys ← Sys.readFile s!"{stateDir}/live/stake-keys.bin" 0x10000000
     world := { world with stakeKeys := keys }
     -- the stakes of epochs the snapshot did not know, and rewards still being paid
-    let mut known := manifest.epochStakes
-    let mut newest : UInt64 := 0
-    for e in known do
-      if e.epoch > newest then
-        newest := e.epoch
-    for _ in [0:8] do
-      let more ← Sys.readFile s!"{stateDir}/live/stakes-{newest + 1}.bin" 0x1000000
-      if more.size >= 16 then
-        known := known.push (stakesOfBytes more)
-        newest := newest + 1
+    let savedEpoch := epochOf manifest slot
+    let (known, why) ← ReplayState.restoreStakes s!"{stateDir}/live" manifest.epochStakes (savedEpoch + 1)
+    if why != "" then
+      fail why
     manifest := { manifest with epochStakes := known }
-    if Wire.u8 (← world.get Sbpf.epochRewardsSysvar).data 80 == 1 then
-      let file ← Sys.readFile s!"{stateDir}/live/rewards.bin" 0x10000000
-      let shares := (Wire.u64 file 0).toNat
-      for k in [0:shares] do
-        owingFrom := owingFrom.push (Wire.u64 file (8 + 8 * k))
-      owing := file.extract (8 + 8 * shares) file.size
+    let rewardRecord := (← world.get Sbpf.epochRewardsSysvar).data
+    if Wire.u8 rewardRecord 80 == 1 then
+      let rewards ← ReplayState.restoreRewards s!"{stateDir}/live" savedEpoch (Wire.u64 rewardRecord 8)
+      if rewards.error != "" then
+        fail rewards.error
+      owingFrom := rewards.starts
+      owing := rewards.rows
   let machine := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with interpret := interpret }
   -- the last block known to be final, and the blocks executed since that are not yet known to be
   let mut final : Chain := ⟨slot, ByteArray.empty, 0, ByteArray.empty, bankHash, sum, latest, recent, supply, height, machine, manifest,
@@ -1718,7 +1698,7 @@ def main : IO Unit := do
         let mut shares := u64 final.owingFrom.size.toUInt64
         for from_ in final.owingFrom do
           shares := shares ++ u64 from_
-        if !(← Sys.writeFileDurable s!"{dir}/stakes-{nextStakes.epoch}.bin" dir (stakesBytes nextStakes)) || !(← Sys.writeFileDurable s!"{dir}/rewards.bin" dir (shares ++ final.owing)) then
+        if !(← Sys.writeFileDurable (ReplayState.stakesPath dir nextStakes.epoch) dir (ReplayState.stakesBytes nextStakes)) || !(← Sys.writeFileDurable (ReplayState.rewardsPath dir (epochOf final.manifest final.slot)) dir (shares ++ final.owing)) then
           fail s!"cannot write to {dir}"
         if votes != 0 then
           announce sock votes stateDir final.manifest nextStakes.epoch
