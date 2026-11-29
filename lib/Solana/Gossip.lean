@@ -81,10 +81,11 @@ def signValue (seed pubkey data : ByteArray) : ByteArray :=
   Ed25519.sign seed pubkey data ++ data
 
 /-- FNV-1a keyed by the bloom key: the hash function of Solana's bloom filters. -/
-def fnv (data : ByteArray) (off len : Nat) (key : UInt64) : UInt64 := Id.run do
+def fnv (data : ByteArray) (off len : Nat) (key : UInt64) (inside : len ≤ data.size ∧ off ≤ data.size - len) : UInt64 := Id.run do
   let mut h := key
-  for i in [off:off + len] do
-    h := (h ^^^ data[i]!.toUInt64) * 0x100000001b3
+  for hi : i in [off:off + len] do
+    have : i < off + len := hi.upper
+    h := (h ^^^ data[i].toUInt64) * 0x100000001b3
   return h
 
 def bloomBits : Nat := 6144
@@ -99,12 +100,11 @@ def zeroBloom : ByteArray := Id.run do
 /-- Marks the 32-byte hash at `hashes[off ..]` in the filter `bits`. -/
 def bloomAdd (bits : ByteArray) (keys : Array UInt64) (hashes : ByteArray) (off : Nat) : ByteArray := Id.run do
   let mut out := bits
-  if hashes.size < 32 || off > hashes.size - 32 then
-    return out
-  for k in keys do
-    let pos := (fnv hashes off 32 k % bloomBits.toUInt64).toNat
-    if pos / 8 < out.size then
-      out := out.set! (pos / 8) (out[pos / 8]! ||| ((1 : UInt8) <<< (pos % 8).toUInt8))
+  if inside : 32 ≤ hashes.size ∧ off ≤ hashes.size - 32 then
+    for k in keys do
+      let pos := (fnv hashes off 32 k inside % bloomBits.toUInt64).toNat
+      if h : pos / 8 < out.size then
+        out := out.set (pos / 8) (out[pos / 8] ||| ((1 : UInt8) <<< (pos % 8).toUInt8))
   return out
 
 def popcount (bits : ByteArray) : UInt64 := Id.run do

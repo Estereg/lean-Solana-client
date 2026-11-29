@@ -197,10 +197,12 @@ def sign (m : Message) (seeds : Array ByteArray) : Transaction := Id.run do
 
 /-- True when every signature is a valid signature of the message by the key in its position. -/
 def Transaction.verify (tx : Transaction) : Bool := Id.run do
-  if tx.signatures.size != tx.message.signers || tx.signatures.size > tx.message.keys.size then
+  if h : tx.signatures.size ≠ tx.message.signers ∨ tx.signatures.size > tx.message.keys.size then
     return false
-  for i in [0:tx.signatures.size] do
-    if !(Ed25519.verify tx.message.keys[i]! tx.signatures[i]! tx.signed) then
+  else
+  for hi : i in [0:tx.signatures.size] do
+    have : i < tx.signatures.size := hi.upper
+    if !(Ed25519.verify tx.message.keys[i] tx.signatures[i] tx.signed) then
       return false
   return true
 

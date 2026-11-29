@@ -39,11 +39,12 @@ def combine (scalars : Array ByteArray) (points : Array Point) : Point := Id.run
   let mut r := Point.identity
   for i in [0:64] do
     r := Point.dbl (Point.dbl (Point.dbl (Point.dbl r)))
-    for k in [0:min scalars.size tables.size] do
-      let n := nibble scalars[k]! (63 - i)
-      let multiples := tables[k]!
-      if n != 0 && n < multiples.size then
-        r := Point.add r multiples[n]!
+    for hk : k in [0:min scalars.size tables.size] do
+      have : k < min scalars.size tables.size := hk.upper
+      let n := nibble (scalars[k]'(by omega)) (63 - i)
+      let multiples := tables[k]'(by omega)
+      if hn : n ≠ 0 ∧ n < multiples.size then
+        r := Point.add r (multiples[n]'hn.right)
   return r
 
 /-- The transcript a proof of this kind starts from. -/
@@ -87,13 +88,16 @@ def canonical (d : ByteArray) (which : Array Nat) : Bool := Id.run do
 /-- Adds consecutive parts of `d`, from part `first` on, to the transcript under these labels. -/
 def appendParts (t : Merlin.Transcript) (labels : Array String) (d : ByteArray) (first : Nat) : Merlin.Transcript := Id.run do
   let mut u := t
-  for k in [0:labels.size] do
-    u := u.append labels[k]! (part d (first + k))
+  for hk : k in [0:labels.size] do
+    u := u.append (labels[k]'hk.upper) (part d (first + k))
   return u
 
 /-- Is `Σ sᵢ·Pᵢ` the point written as `y`? -/
 def equals (scalars : Array ByteArray) (pts : Array Point) (y : ByteArray) : Bool :=
   Ristretto.encode (combine scalars pts) == y
+
+/-- Point `i` of `q`, for where its size was checked; nothing past the end. -/
+def pointAt (q : Array Point) (i : Nat) : Point := if h : i < q.size then q[i] else Point.identity
 
 -- ------------------------------------------------- proofs that are a few equations
 
@@ -103,7 +107,7 @@ def pubkeyValidity (d : ByteArray) : Bool :=
   let t := ((transcript "pubkey-validity-instruction").append "pubkey" (part d 0)).append "dom-sep" "pubkey-proof".toUTF8
   let (_, c) := challenge (t.append "Y" (part d 1)) "c"
   q.size == 1 && present d #[0, 1] && canonical d #[2]
-    && equals #[part d 2, c] #[h, q[0]!.neg] (part d 1)
+    && equals #[part d 2, c] #[h, (pointAt q 0).neg] (part d 1)
 
 /-- Proof 1: a ciphertext (C, D) under the key P holds zero. Parts: P, C, D; Y_P, Y_D, z. -/
 def zeroCiphertext (d : ByteArray) : Bool :=
@@ -112,7 +116,7 @@ def zeroCiphertext (d : ByteArray) : Bool :=
   let (_, c) := challenge (appendParts (t.append "dom-sep" "zero-ciphertext-proof".toUTF8) #["Y_P", "Y_D"] d 3) "c"
   let z := part d 5
   q.size == 3 && present d #[0, 1, 2, 3] && canonical d #[5]
-    && equals #[z, c] #[q[0]!, h.neg] (part d 3) && equals #[z, c] #[q[2]!, q[1]!.neg] (part d 4)
+    && equals #[z, c] #[pointAt q 0, h.neg] (part d 3) && equals #[z, c] #[pointAt q 2, (pointAt q 1).neg] (part d 4)
 
 /-- Proof 3: a ciphertext (C, D) under the key P and a commitment hold the same amount.
 Parts: P, C, D, the commitment; Y₀, Y₁, Y₂, z_s, z_x, z_r. -/
@@ -123,9 +127,9 @@ def commitmentEquality (d : ByteArray) : Bool :=
   let zs := part d 7
   let zx := part d 8
   q.size == 4 && present d #[0, 1, 2, 3, 4, 5, 6] && canonical d #[7, 8, 9]
-    && equals #[zs, c] #[q[0]!, h.neg] (part d 4)
-    && equals #[zx, zs, c] #[basePoint, q[2]!, q[1]!.neg] (part d 5)
-    && equals #[zx, part d 9, c] #[basePoint, h, q[3]!.neg] (part d 6)
+    && equals #[zs, c] #[pointAt q 0, h.neg] (part d 4)
+    && equals #[zx, zs, c] #[basePoint, pointAt q 2, (pointAt q 1).neg] (part d 5)
+    && equals #[zx, part d 9, c] #[basePoint, h, (pointAt q 3).neg] (part d 6)
 
 /-- Proof 2: two ciphertexts under two keys hold the same amount.
 Parts: P₁, P₂, C₁, D₁, C₂, D₂; Y₀ to Y₃, z_s, z_x, z_r. -/
@@ -138,10 +142,10 @@ def ciphertextEquality (d : ByteArray) : Bool :=
   let zx := part d 11
   let zr := part d 12
   q.size == 6 && present d #[0, 1, 2, 3, 6, 7, 8, 9] && canonical d #[10, 11, 12]
-    && equals #[zs, c] #[q[0]!, h.neg] (part d 6)
-    && equals #[zx, zs, c] #[basePoint, q[3]!, q[2]!.neg] (part d 7)
-    && equals #[zx, zr, c] #[basePoint, h, q[4]!.neg] (part d 8)
-    && equals #[zr, c] #[q[1]!, q[5]!.neg] (part d 9)
+    && equals #[zs, c] #[pointAt q 0, h.neg] (part d 6)
+    && equals #[zx, zs, c] #[basePoint, pointAt q 3, (pointAt q 2).neg] (part d 7)
+    && equals #[zx, zr, c] #[basePoint, h, (pointAt q 4).neg] (part d 8)
+    && equals #[zr, c] #[pointAt q 1, (pointAt q 5).neg] (part d 9)
 
 /-- A small number as a scalar. -/
 def scalarOf (x : UInt64) : ByteArray := Fast.pushZeros (Fast.push64 ByteArray.empty x) 24
@@ -160,9 +164,9 @@ def percentageWithCap (d : ByteArray) : Bool :=
   let other := scSub c own
   let zx := part proof 5
   q.size == 3 && present d #[0, 1, 2] && present proof #[0, 3, 4] && canonical proof #[1, 2, 5, 6, 7]
-    && equals #[part proof 1, scMul own (scalarOf cap), own] #[h, basePoint, q[0]!.neg] (part proof 0)
-    && equals #[zx, part proof 6, other] #[basePoint, h, q[1]!.neg] (part proof 3)
-    && equals #[zx, part proof 7, other] #[basePoint, h, q[2]!.neg] (part proof 4)
+    && equals #[part proof 1, scMul own (scalarOf cap), own] #[h, basePoint, (pointAt q 0).neg] (part proof 0)
+    && equals #[zx, part proof 6, other] #[basePoint, h, (pointAt q 1).neg] (part proof 3)
+    && equals #[zx, part proof 7, other] #[basePoint, h, (pointAt q 2).neg] (part proof 4)
 
 /-- Proofs 9 to 12: a ciphertext with a handle for each of two or three keys is well formed: every
 handle is the commitment's `r` times its key. A batch is two such ciphertexts (the low and high halves
@@ -187,8 +191,8 @@ def validity (d : ByteArray) (handles : Nat) (batched : Bool) (label : String) :
     t := t.append "grouped-ciphertext" (d.extract (32 * handles) (32 * handles + width))
   for k in [0:handles + 1] do
     -- (a batch has its high half's points after the low half's: the size was checked above)
-    let low := q[handles + k]!
-    about := about.push (if batched && 2 * handles + 1 + k < q.size then combine #[scOne, scale] #[low, q[2 * handles + 1 + k]!] else low)
+    let low := pointAt q (handles + k)
+    about := about.push (if batched && 2 * handles + 1 + k < q.size then combine #[scOne, scale] #[low, pointAt q (2 * handles + 1 + k)] else low)
   t := (t.append "dom-sep" "validity-proof".toUTF8).append64 "handles" handles.toUInt64
   let proof := d.extract (32 * count) d.size
   for k in [0:handles + 1] do
@@ -201,19 +205,19 @@ def validity (d : ByteArray) (handles : Nat) (batched : Bool) (label : String) :
     ok := ok && part d k != noPoint
   for k in [0:handles] do
     ok := ok && part proof k != noPoint
-  ok := ok && equals #[zr, part proof (handles + 2), c] #[h, basePoint, about[0]!.neg] (part proof 0)
+  ok := ok && equals #[zr, part proof (handles + 2), c] #[h, basePoint, (pointAt about 0).neg] (part proof 0)
   for k in [1:handles + 1] do
-    ok := ok && equals #[zr, c] #[q[k - 1]!, about[k]!.neg] (part proof k)
+    ok := ok && equals #[zr, c] #[pointAt q (k - 1), (pointAt about k).neg] (part proof k)
   return ok
 
 -- ----------------------------------------------------------------- the range proof
 
 /-- The first `count` generators of the chain with this label: SHAKE256 output, 64 bytes a point. -/
-def generators (label : String) (count : Nat) : Array Point := Id.run do
+def generators (label : String) (count : Nat) : Vector Point count := Id.run do
   let bytes := Keccak.sponge ("GeneratorsChain".toUTF8 ++ label.toUTF8) 0x1f 136 (64 * count)
-  let mut out : Array Point := Array.emptyWithCapacity count
-  for i in [0:count] do
-    out := out.push (Ristretto.fromUniform (bytes.extract (64 * i) (64 * i + 64)))
+  let mut out := Vector.replicate count Point.identity
+  for h : i in [0:count] do
+    out := out.set i (Ristretto.fromUniform (bytes.extract (64 * i) (64 * i + 64)))
   return out
 
 /-- Proofs 6 to 8: each of up to eight committed amounts fits in its stated number of bits, which add up
@@ -224,8 +228,9 @@ times (a pair L, R each time) down to two numbers a and b. All of it is one sum 
 Parts: eight commitments (unused ones zero) and eight bit counts as bytes; then A, S, T₁, T₂, t_x,
 its blinding, the bits' blinding, the pairs L, R, and a, b. -/
 def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
-  if d.size < 264 then
+  if short : d.size < 264 then
     return false
+  else
   let mut count := 0
   while count < 8 && part d count != noPoint do
     count := count + 1
@@ -233,8 +238,9 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
   let mut widths := ByteArray.emptyWithCapacity 8
   let mut total : UInt64 := 0
   let mut sound : Bool := count > 0
-  for i in [0:8] do
-    let width := d[256 + i]!
+  for hi : i in [0:8] do
+    have : i < 8 := hi.upper
+    let width := d[256 + i]'(by omega)
     if i < count then
       widths := widths.push width
       total := total + width.toUInt64
@@ -247,9 +253,11 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
   let commitments := points d count
   let opening := points proof 4
   let folds := points (proof.extract 224 proof.size) (2 * rounds)
-  if !sound || total != bits.toUInt64 || commitments.size != count || opening.size != 4 || folds.size != 2 * rounds
-      || !(present proof #[0, 1, 2, 3]) || !(canonical proof #[4, 5, 6, last, last + 1]) then
+  if !sound || total != bits.toUInt64 || opening.size != 4 || !(present proof #[0, 1, 2, 3]) || !(canonical proof #[4, 5, 6, last, last + 1]) then
     return false
+  if sized : commitments.size ≠ count ∨ folds.size ≠ 2 * rounds then
+    return false
+  else
   -- the challenges
   let start := ((transcript "batched-range-proof-instruction").append "commitments" (d.extract 0 256)).append "bit-lengths" (d.extract 256 264)
   let (t1, y) := challenge (appendParts ((start.append "dom-sep" "range-proof".toUTF8).append64 "n" bits.toUInt64) #["A", "S"] proof 0) "y"
@@ -258,13 +266,13 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
   let (t4, w) := challenge (appendParts t3 #["t_x", "t_x_blinding", "e_blinding"] proof 4) "w"
   let (t5, _) := challenge t4 "c"
   let mut t := (t5.append "dom-sep" "inner-product".toUTF8).append64 "n" bits.toUInt64
-  let mut us : Array ByteArray := Array.emptyWithCapacity rounds
-  for k in [0:rounds] do
+  let mut us : Vector ByteArray rounds := Vector.replicate rounds scZero
+  for hk : k in [0:rounds] do
     if !(present proof #[7 + 2 * k, 8 + 2 * k]) then
       return false
     let (next, u) := challenge (appendParts t #["L", "R"] proof (7 + 2 * k)) "u"
     t := next
-    us := us.push u
+    us := us.set k u hk.upper
   let (_, e) := challenge (appendParts t #["ipp_a", "ipp_b"] proof last) "d"
   let a := part proof last
   let b := part proof (last + 1)
@@ -272,29 +280,32 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
   -- the squares of the folding challenges and of their inverses, and for every position the product
   -- of u or 1/u over the rounds, by the position's bits
   let mut product := scOne
-  for u in us do
+  for u in us.toArray do
     product := scMul product u
   let allInverse := scInvert product
-  let mut squares : Array ByteArray := Array.emptyWithCapacity rounds
-  let mut inverseSquares : Array ByteArray := Array.emptyWithCapacity rounds
-  for k in [0:rounds] do
+  let mut squares : Vector ByteArray rounds := Vector.replicate rounds scZero
+  let mut inverseSquares : Vector ByteArray rounds := Vector.replicate rounds scZero
+  for hk : k in [0:rounds] do
     let mut inverse := allInverse
-    for j in [0:rounds] do
+    for hj : j in [0:rounds] do
       if j != k then
-        inverse := scMul inverse us[j]!
-    squares := squares.push (scMul us[k]! us[k]!)
-    inverseSquares := inverseSquares.push (scMul inverse inverse)
+        inverse := scMul inverse (us[j]'hj.upper)
+    squares := squares.set k (scMul (us[k]'hk.upper) (us[k]'hk.upper)) hk.upper
+    inverseSquares := inverseSquares.set k (scMul inverse inverse) hk.upper
   let mut s : Array ByteArray := Array.emptyWithCapacity bits
   s := s.push allInverse
-  for lg in [0:rounds] do
+  for hl : lg in [0:rounds] do
+    have : lg < rounds := hl.upper
     -- twice as many: each so far, and each times this round's square
     if s.size >= bits then
       return false
-    for i in [0:s.size] do
-      s := s.push (scMul s[i]! squares[rounds - 1 - lg]!)
+    let half := s
+    for hi : i in [0:half.size] do
+      s := s.push (scMul (half[i]'hi.upper) (squares[rounds - 1 - lg]'(by omega)))
   -- (the rounds must fold exactly `bits` positions)
-  if s.size != bits then
+  if folded : s.size ≠ bits then
     return false
+  else
   -- what the polynomial's constant term must be, given y and z
   let zz := scMul z z
   let mut sumY := scZero
@@ -311,17 +322,20 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
   let mut scalars : Array ByteArray := #[scOne, x, scMul e x, scMul e (scMul x x), scNeg (scAdd (part proof 6) (scMul e (part proof 5))),
     scAdd (scMul w (scSub tx (scMul a b))) (scMul e (scSub delta tx))]
   let mut pts : Array Point := (opening.push h).push basePoint
-  for k in [0:rounds] do
-    scalars := scalars.push squares[k]!
-    pts := pts.push folds[2 * k]!
-  for k in [0:rounds] do
-    scalars := scalars.push inverseSquares[k]!
-    pts := pts.push folds[2 * k + 1]!
+  for hk : k in [0:rounds] do
+    have : k < rounds := hk.upper
+    scalars := scalars.push squares[k]
+    pts := pts.push (folds[2 * k]'(by omega))
+  for hk : k in [0:rounds] do
+    have : k < rounds := hk.upper
+    scalars := scalars.push inverseSquares[k]
+    pts := pts.push (folds[2 * k + 1]'(by omega))
   let minusZ := scNeg z
   let chainG := generators "G" bits
-  for i in [0:bits] do
-    scalars := scalars.push (scSub minusZ (scMul a s[i]!))
-    pts := pts.push chainG[i]!
+  for hi : i in [0:bits] do
+    have : i < bits := hi.upper
+    scalars := scalars.push (scSub minusZ (scMul a (s[i]'(by omega))))
+    pts := pts.push chainG[i]
   let chainH := generators "H" bits
   let yInverse := scInvert y
   yPower := scOne
@@ -331,32 +345,34 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
     let mut two := zPower
     for _ in [0:width.toNat] do
       -- (the widths add up to `bits`)
-      if i >= bits then
+      if past : i ≥ bits then
         return false
-      scalars := scalars.push (scAdd z (scMul yPower (scSub two (scMul b s[s.size - 1 - i]!))))
-      pts := pts.push chainH[i]!
+      else
+      scalars := scalars.push (scAdd z (scMul yPower (scSub two (scMul b (s[s.size - 1 - i]'(by omega))))))
+      pts := pts.push (chainH[i]'(by omega))
       yPower := scMul yPower yInverse
       two := scAdd two two
       i := i + 1
     zPower := scMul zPower z
   zPower := scMul e zz
-  for j in [0:count] do
+  for hj : j in [0:count] do
+    have : j < count := hj.upper
     scalars := scalars.push zPower
-    pts := pts.push commitments[j]!
+    pts := pts.push (commitments[j]'(by omega))
     zPower := scMul zPower z
   return Ristretto.encode (combine scalars pts) == noPoint
 
 -- ------------------------------------------------------------------ the program's table
 
 /-- What an instruction of each kind costs in compute units (kind 0 closes a stored context). -/
-def costs : Array UInt64 := #[3300, 6000, 8000, 6400, 2600, 6500, 111000, 200000, 368000, 6400, 13000, 8100, 16400]
+def costs : Vector UInt64 13 := #v[3300, 6000, 8000, 6400, 2600, 6500, 111000, 200000, 368000, 6400, 13000, 8100, 16400]
 
 /-- The size of a proof of each kind with its context, and of the context alone, which comes first. -/
-def sizes : Array Nat := #[0, 192, 416, 320, 96, 360, 936, 1000, 1064, 320, 416, 416, 544]
-def contexts : Array Nat := #[0, 96, 192, 128, 32, 104, 264, 264, 264, 160, 256, 224, 352]
+def sizes : Vector Nat 13 := #v[0, 192, 416, 320, 96, 360, 936, 1000, 1064, 320, 416, 416, 544]
+def contexts : Vector Nat 13 := #v[0, 96, 192, 128, 32, 104, 264, 264, 264, 160, 256, 224, 352]
 
 /-- Does a proof of this kind (1 to 12), given with its context, hold? -/
-def holds (kind : UInt8) (d : ByteArray) : Bool :=
+def holds (kind : Nat) (d : ByteArray) : Bool :=
   if kind == 1 then zeroCiphertext d
   else if kind == 2 then ciphertextEquality d
   else if kind == 3 then commitmentEquality d

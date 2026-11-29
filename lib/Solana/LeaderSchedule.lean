@@ -49,11 +49,15 @@ def below (r0 : ChaCha.Rng) (range : UInt64) : UInt64 × ChaCha.Rng := Id.run do
 def before (a b : Snapshot.Voter) : Bool := Id.run do
   if a.stake != b.stake then
     return a.stake > b.stake
-  if a.vote.size < 32 || b.vote.size < 32 then
+  if h : a.vote.size < 32 ∨ b.vote.size < 32 then
     return false
-  for i in [0:32] do
-    if a.vote[i]! != b.vote[i]! then
-      return a.vote[i]! > b.vote[i]!
+  else
+  for hi : i in [0:32] do
+    have : i < 32 := hi.upper
+    let x := a.vote[i]'(by omega)
+    let y := b.vote[i]'(by omega)
+    if x != y then
+      return x > y
   return false
 
 /-- The voters in schedule order, each once. -/
@@ -65,30 +69,42 @@ def sorted (voters : Array Snapshot.Voter) : Array Snapshot.Voter := Id.run do
     let mut merged : Array Snapshot.Voter := Array.emptyWithCapacity a.size
     let mut start := 0
     while start < a.size do
-      let mid := if start + width < a.size then start + width else a.size
-      let stop := if start + 2 * width < a.size then start + 2 * width else a.size
+      let mid := min (start + width) a.size
+      let stop := min (start + 2 * width) a.size
       let mut i := start
       let mut j := mid
-      while i < mid && j < stop do
-        if before a[j]! a[i]! then
-          merged := merged.push a[j]!
+      repeat
+        if h : i < mid ∧ j < stop then
+          let x := a[i]'(by omega)
+          let y := a[j]'(by omega)
+          if before y x then
+            merged := merged.push y
+            j := j + 1
+          else
+            merged := merged.push x
+            i := i + 1
+        else
+          break
+      repeat
+        if h : i < mid then
+          merged := merged.push (a[i]'(by omega))
+          i := i + 1
+        else
+          break
+      repeat
+        if h : j < stop then
+          merged := merged.push (a[j]'(by omega))
           j := j + 1
         else
-          merged := merged.push a[i]!
-          i := i + 1
-      while i < mid do
-        merged := merged.push a[i]!
-        i := i + 1
-      while j < stop do
-        merged := merged.push a[j]!
-        j := j + 1
+          break
       start := stop
     a := merged
     width := width * 2
   -- the same vote address with the same stake counts once
   let mut out : Array Snapshot.Voter := Array.emptyWithCapacity a.size
   for v in a do
-    if out.size == 0 || out[out.size - 1]!.stake != v.stake || out[out.size - 1]!.vote != v.vote then
+    let p := if h : 0 < out.size then out[out.size - 1]'(by omega) else v
+    if out.size == 0 || p.stake != v.stake || p.vote != v.vote then
       out := out.push v
   return out
 
@@ -118,7 +134,7 @@ def draw (voters : Array Snapshot.Voter) (epoch : UInt64) (slots repeat_ : Nat) 
     let mut high := order.size - 1
     while low < high do
       let mid := high - (high - low + 1) / 2 -- the middle, rounded down
-      if totals[mid]! <= chosen then
+      if (if h : mid < totals.size then totals[mid] <= chosen else false) then
         low := mid + 1
       else
         high := mid

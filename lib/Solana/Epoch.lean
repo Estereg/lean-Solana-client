@@ -161,16 +161,16 @@ def distinct (keys : ByteArray) : ByteArray := Id.run do
   while size < keys.size / 16 do
     size := 2 * size
   -- a table of where each key seen so far is (its number plus one), found from eight of its bytes
-  let mut table : Array UInt64 := Array.replicate size 0
+  let mut table : Vector UInt64 size := Vector.replicate size 0
   let mut out := ByteArray.emptyWithCapacity keys.size
   for k in [0:keys.size / 32] do
     -- (the table is a power of two in size and never more than half full)
     let mut at_ := (Wire.u64 keys (32 * k + 8)).toNat
-    for _ in [0:size] do
+    for h : _j in [0:size] do
       at_ := at_ &&& (size - 1)
-      let seen := table[at_]!
+      let seen := table[at_]'(Wire.masked h.upper)
       if seen == 0 then
-        table := table.set! at_ (k + 1).toUInt64
+        table := table.set at_ (k + 1).toUInt64 (Wire.masked h.upper)
         out := keys.copySlice (32 * k) out out.size 32
         break
       if Wire.eqAt keys (32 * (seen - 1)).toNat keys (32 * k) 32 then
@@ -186,23 +186,25 @@ def partition (seed key : ByteArray) (partitions : UInt64) : UInt64 :=
 -- ------------------------------------------------------------------- budget
 
 /-- Mainnet's slots per year as slots became shorter: the slot each figure took effect at, and the figure (a double). -/
-def slotsPerYear : Array UInt64 := #[0, 0x4192cf346bef9db2, 440640000, 0x41957f1756c8b439, 442368000, 0x41991445e53f7cee,
+def slotsPerYear : Vector UInt64 10 := #v[0, 0x4192cf346bef9db2, 440640000, 0x41957f1756c8b439, 442368000, 0x41991445e53f7cee,
   447984000, 0x419e1853dfe56042, 454896000, 0x41a2cf346bef9db2]
 
 /-- The slots per year in force at `slot`. -/
 def yearAt (slot : UInt64) : UInt64 := Id.run do
-  let mut rate := slotsPerYear[1]!
-  for k in [0:slotsPerYear.size / 2] do
-    if slotsPerYear[2 * k]! <= slot then
-      rate := slotsPerYear[2 * k + 1]!
+  let mut rate := slotsPerYear[1]
+  for h : k in [0:5] do
+    have : k < 5 := h.upper
+    if slotsPerYear[2 * k] <= slot then
+      rate := slotsPerYear[2 * k + 1]
   return rate
 
 /-- The years between two slots, as a double. -/
 def years (start stop : UInt64) : UInt64 := Id.run do
   let mut cursor := start
   let mut duration : UInt64 := 0
-  for k in [0:slotsPerYear.size / 2] do
-    let from_ := slotsPerYear[2 * k]!
+  for h : k in [0:5] do
+    have : k < 5 := h.upper
+    let from_ := slotsPerYear[2 * k]
     if from_ > start && from_ < stop then
       duration := Double.add duration (Double.div (Double.ofU64 (from_ - cursor)) (yearAt cursor))
       cursor := from_

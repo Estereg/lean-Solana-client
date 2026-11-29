@@ -152,20 +152,22 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
     q := adv b q 2
     port := (port + varint b q) &&& 0xffff
     q := skipVarint b q
-    if key == 0 && idx < ips.size && ok q then
-      gossipIp := ips[idx]!
-      gossipPort := port.toUInt16
-    -- socket 4 serves repair requests, socket 10 receives shreds (both UDP)
-    if key == 4 && idx < ips.size && ok q then
-      repair := (ips[idx]!.toUInt64 <<< 16) ||| port
-    if key == 10 && idx < ips.size && ok q then
-      tvu := (ips[idx]!.toUInt64 <<< 16) ||| port
-    -- socket 2 is the RPC port (TCP)
-    if key == 2 && idx < ips.size && ok q then
-      rpc := (ips[idx]!.toUInt64 <<< 16) ||| port
-    -- socket 13 is where votes are exchanged (QUIC)
-    if key == 13 && idx < ips.size && ok q then
-      votes := (ips[idx]!.toUInt64 <<< 16) ||| port
+    if h : idx < ips.size then
+      let addr := (ips[idx].toUInt64 <<< 16) ||| port
+      if key == 0 && ok q then
+        gossipIp := ips[idx]
+        gossipPort := port.toUInt16
+      -- socket 4 serves repair requests, socket 10 receives shreds (both UDP)
+      if key == 4 && ok q then
+        repair := addr
+      if key == 10 && ok q then
+        tvu := addr
+      -- socket 2 is the RPC port (TCP)
+      if key == 2 && ok q then
+        rpc := addr
+      -- socket 13 is where votes are exchanged (QUIC)
+      if key == 13 && ok q then
+        votes := addr
   -- extensions: (type, length, bytes)
   let next := varint b q
   q := skipVarint b q

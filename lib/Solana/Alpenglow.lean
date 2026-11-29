@@ -55,7 +55,7 @@ def parse (c : ByteArray) : Certs := Id.run do
   if c.size == 0 then
     return ⟨"", 0, ByteArray.empty, none_, none_, 0, none_⟩
   -- finality: slot, block, an aggregate (signature, bitmap), optionally a second aggregate
-  if c[o]! == 1 then
+  if Wire.u8 c o == 1 then
     if o + 139 > c.size then
       return bad
     finalSlot := Wire.u64 c (o + 1)
@@ -66,7 +66,7 @@ def parse (c : ByteArray) : Certs := Id.run do
     finalSignatures := finalSignatures.push (c.extract (o + 41) (o + 137))
     finalBits := finalBits.push (c.extract (o + 139) (o + 139 + len))
     o := o + 139 + len
-    if c[o]! == 1 then
+    if Wire.u8 c o == 1 then
       if o + 99 > c.size then
         return bad
       let more := (Wire.u16 c (o + 97)).toNat
@@ -83,7 +83,7 @@ def parse (c : ByteArray) : Certs := Id.run do
   for kind in [0:2] do
     if o >= c.size then
       return bad
-    if c[o]! == 1 then
+    if Wire.u8 c o == 1 then
       let head := if kind == 0 then 105 else 137
       if o + head + 1 > c.size then
         return bad
@@ -103,8 +103,9 @@ def parse (c : ByteArray) : Certs := Id.run do
 
 /-- Does a bitmap name the validator of this rank? A bitmap is a kind byte (0: one bit each), the number of bits, and the bits. -/
 def named (bitmap : ByteArray) (rank : Nat) : Bool :=
-  bitmap.size >= 3 && bitmap[0]! == 0 && rank < (Wire.u16 bitmap 1).toNat && rank / 8 < bitmap.size - 3
-    && (bitmap[3 + rank / 8]! >>> (rank % 8).toUInt8) &&& 1 == 1
+  if h : 3 ≤ bitmap.size ∧ rank / 8 < bitmap.size - 3 then
+    bitmap[0] == 0 && rank < (Wire.u16 bitmap 1).toNat && (bitmap[3 + rank / 8] >>> (rank % 8).toUInt8) &&& 1 == 1
+  else false
 
 def namedByAny (bitmaps : Array ByteArray) (rank : Nat) : Bool := Id.run do
   for b in bitmaps do
@@ -114,9 +115,10 @@ def namedByAny (bitmaps : Array ByteArray) (rank : Nat) : Bool := Id.run do
 
 /-- Byte-wise order of two keys of the same length. -/
 def keyBefore (a b : ByteArray) : Bool := Id.run do
-  for i in [0:min a.size b.size] do
-    if a[i]! != b[i]! then
-      return a[i]! < b[i]!
+  for h : i in [0:min a.size b.size] do
+    have : i < min a.size b.size := h.upper
+    if a[i] != b[i] then
+      return a[i] < b[i]
   return false
 
 /-- The validators of an epoch in rank order: those with stake and a BLS
@@ -128,23 +130,31 @@ def ranks (voters : Array Snapshot.Voter) : Array Snapshot.Voter := Id.run do
     if v.stake != 0 && v.bls.size == 48 then
       eligible := eligible.push v
   let mut kept : Array Snapshot.Voter := Array.emptyWithCapacity eligible.size
-  for i in [0:eligible.size] do
+  for hi : i in [0:eligible.size] do
+    have : i < eligible.size := hi.upper
     let mut unique := true
-    for j in [0:eligible.size] do
-      if i != j && (eligible[i]!.bls == eligible[j]!.bls || eligible[i]!.node == eligible[j]!.node) then
+    for hj : j in [0:eligible.size] do
+      have : j < eligible.size := hj.upper
+      if i != j && (eligible[i].bls == eligible[j].bls || eligible[i].node == eligible[j].node) then
         unique := false
     if unique then
-      kept := kept.push eligible[i]!
+      kept := kept.push eligible[i]
   -- insertion sort: more stake first, then the smaller key
   let mut out : Array Snapshot.Voter := Array.emptyWithCapacity kept.size
   for v in kept do
     out := out.push v
     let mut j := out.size - 1
-    while j > 0 && (out[j]!.stake > out[j - 1]!.stake || (out[j]!.stake == out[j - 1]!.stake && keyBefore out[j]!.bls out[j - 1]!.bls)) do
-      let t := out[j]!
-      out := out.set! j out[j - 1]!
-      out := out.set! (j - 1) t
-      j := j - 1
+    repeat
+      if h : 0 < j ∧ j < out.size then
+        let a := out[j]'h.right
+        let b := out[j - 1]'(by omega)
+        if a.stake > b.stake || (a.stake == b.stake && keyBefore a.bls b.bls) then
+          out := (out.set j b).set (j - 1) a (by rw [Array.size_set]; omega)
+          j := j - 1
+        else
+          break
+      else
+        break
   return out
 
 -- ------------------------------------------------------------- signatures
@@ -191,17 +201,21 @@ def signedStake (s : Signers) (bitmap signature message : ByteArray) : UInt64 :=
   for rank in [0:bits] do
     if named bitmap rank then
       -- (a rank nobody has, or whose key is no point)
-      if rank >= s.keys.size || s.keys[rank]!.isInfinity then
+      if h : rank < s.keys.size then
+        if s.keys[rank].isInfinity then
+          return 0
+      else
         return 0
       count := count + 1
   let most := 2 * count > s.keys.size.toUInt64
   let mut key := Bls12381.Point.infinity
   let mut stake : UInt64 := 0
-  for rank in [0:s.keys.size] do
-    if named bitmap rank && rank < s.stakes.size then
-      stake := stake + s.stakes[rank]!
+  for hr : rank in [0:s.keys.size] do
+    if h : rank < s.stakes.size then
+      if named bitmap rank then
+        stake := stake + s.stakes[rank]
     if named bitmap rank != most then
-      key := key.add s.keys[rank]!
+      key := key.add (s.keys[rank]'hr.upper)
   if most then
     key := s.all.add key.neg
   match Bls12381.Point.ofBytes signature with
@@ -216,12 +230,13 @@ def fifths (s : Signers) (bitmap signature message : ByteArray) : UInt64 :=
 the stake voted for the block, or three fifths voted for it and three fifths that its slot is final. -/
 def finalProven (c : Certs) (s : Signers) (version : UInt64) : Bool :=
   let block := vote 1 c.finalSlot c.finalBlock version
-  if c.finalSignatures.size < c.finalBits.size then false
-  else if c.finalBits.size == 1 then
-    fifths s c.finalBits[0]! c.finalSignatures[0]! block >= 4
-  else
-    c.finalBits.size == 2 && fifths s c.finalBits[0]! c.finalSignatures[0]! (vote 2 c.finalSlot ByteArray.empty version) >= 3
-      && fifths s c.finalBits[1]! c.finalSignatures[1]! block >= 3
+  if h : c.finalSignatures.size < c.finalBits.size then false
+  else if h : c.finalBits.size = 1 then
+    fifths s c.finalBits[0] c.finalSignatures[0] block >= 4
+  else if h : c.finalBits.size = 2 then
+    fifths s c.finalBits[0] c.finalSignatures[0] (vote 2 c.finalSlot ByteArray.empty version) >= 3
+      && fifths s c.finalBits[1] c.finalSignatures[1] block >= 3
+  else false
 
 -- ------------------------------------------------------------ vote accounts
 
@@ -251,21 +266,23 @@ the credits, and in layout 1 votes of 12 bytes. Those are read as the validators
 account itself (`key`) collects the rewards' commission, the node all of the block fees, and there is no
 BLS key. -/
 def VoteState.read (d key : ByteArray) : VoteState := Id.run do
-  if d.size < 200 then
+  if short : d.size < 200 then
     return notVoteState
+  else
   let layout := Wire.u32 d 0
   if layout == 0 || layout > 3 then
     return notVoteState
-  let withKey := if d[144]! == 1 then 193 else 145
+  let withKey := if d[144]'(by omega) == 1 then 193 else 145
   let mut o := if layout < 3 then 69 else withKey
   let votesAt := o
   let count := Wire.u64 d o
   if count > 64 then
     return notVoteState
   o := o + 8 + (if layout == 1 then 12 * count.toNat else 13 * count.toNat)
-  if o + 9 > d.size then
+  if h : o + 9 > d.size then
     return notVoteState
-  let hasRoot := d[o]! == 1
+  else
+  let hasRoot := d[o]'(by omega) == 1
   let root := if hasRoot then Wire.u64 d (o + 1) else 0
   let votesEnd := o
   o := if hasRoot then o + 9 else o + 1
@@ -289,7 +306,7 @@ def VoteState.read (d key : ByteArray) : VoteState := Id.run do
   if layout < 3 then
     let node := d.extract 4 36
     head := Wire.putU32 (ByteArray.emptyWithCapacity 145) 3 ++ node ++ d.extract 36 68 ++ key ++ node
-    head := (Wire.putU64 (Wire.putU16 (Wire.putU16 head (d[68]!.toUInt64 * 100)) 10000) 0).push 0
+    head := (Wire.putU64 (Wire.putU16 (Wire.putU16 head ((d[68]'(by omega)).toUInt64 * 100)) 10000) 0).push 0
   if layout == 1 then
     -- (a vote gains a first byte: how late it landed, unknown)
     votes := d.extract votesAt (votesAt + 8)
@@ -424,36 +441,40 @@ def VoteState.credit (s : VoteState) (migrationEpoch epoch new : UInt64) : VoteS
   let mut c := s.credits
   if epoch == migrationEpoch then
     let mut marked := false
-    for i in [0:c.size / 3] do
-      if c[3 * i]! == marker && c[3 * i + 1]! == marker && c[3 * i + 2]! == marker then
+    for h : i in [0:c.size / 3] do
+      have : i < c.size / 3 := h.upper
+      if c[3 * i]'(by omega) == marker && c[3 * i + 1]'(by omega) == marker && c[3 * i + 2]'(by omega) == marker then
         marked := true
     if !marked then
       c := (c.push marker).push marker
       c := c.push marker
   let n := c.size / 3
-  if n == 0 then
+  if h : n = 0 then
     return { s with credits := #[epoch, new, 0] }
+  else
   let last := 3 * (n - 1)
+  -- the last entry: its epoch, the credits up to it and those before it
+  let lastEpoch := c[last]'(by omega)
+  let total := c[last + 1]'(by omega)
+  let prior := c[last + 2]'(by omega)
   let mut pushed := false
-  if c[last]! == marker && c[last + 1]! == marker && c[last + 2]! == marker then
-    let before := if n >= 2 then c[last - 2]! else 0
+  if lastEpoch == marker && total == marker && prior == marker then
+    let before := if n >= 2 then c[last - 2]'(by omega) else 0
     c := (c.push epoch).push (saturating new before)
     c := c.push before
     pushed := true
-  else if c[last]! == epoch then
-    c := c.set! (last + 1) (saturating c[last + 1]! new)
-  else if c[last + 1]! == c[last + 2]! then
-    c := c.set! last epoch
-    c := c.set! (last + 1) (saturating c[last + 1]! new)
+  else if lastEpoch == epoch then
+    c := c.set (last + 1) (saturating total new) (by omega)
+  else if total == prior then
+    c := (c.set last epoch (by omega)).set (last + 1) (saturating total new) (by rw [Array.size_set]; omega)
   else
-    let total := c[last + 1]!
     c := (c.push epoch).push (saturating new total)
     c := c.push total
     pushed := true
   if pushed && c.size / 3 > 64 then
     let mut kept : Array UInt64 := Array.emptyWithCapacity 192
-    for i in [c.size - 192:c.size] do
-      kept := kept.push c[i]!
+    for h : i in [c.size - 192:c.size] do
+      kept := kept.push (c[i]'h.upper)
     c := kept
   return { s with credits := c }
 

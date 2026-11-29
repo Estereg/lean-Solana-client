@@ -116,15 +116,22 @@ Solana builds it: nodes are joined in pairs by hashing the first 20 bytes
 of each, and a level with an odd number pairs its last node with itself. -/
 def tree (leaves : Array ByteArray) : Array ByteArray := Id.run do
   let mut nodes := leaves
-  let mut size := leaves.size
-  while size > 1 do
-    let offset := nodes.size - size
-    for k in [0:(size + 1) / 2] do
-      let left := nodes[offset + 2 * k]!
-      let right := nodes[offset + (if 2 * k + 1 < size then 2 * k + 1 else size - 1)]!
-      nodes := nodes.push (Sha256.hash (nodePrefix ++ left.extract 0 20 ++ right.extract 0 20))
-    size := (size + 1) / 2
+  let mut level := leaves
+  while level.size > 1 do
+    let mut next : Array ByteArray := Array.emptyWithCapacity ((level.size + 1) / 2)
+    for h : k in [0:(level.size + 1) / 2] do
+      have : k < (level.size + 1) / 2 := h.upper
+      let left := level[2 * k]'(by omega)
+      let right := if h : 2 * k + 1 < level.size then level[2 * k + 1] else left
+      let node := Sha256.hash (nodePrefix ++ left.extract 0 20 ++ right.extract 0 20)
+      next := next.push node
+      nodes := nodes.push node
+    level := next
   return nodes
+
+/-- The first 20 bytes of the root of a tree `tree` built. -/
+def treeRoot (nodes : Array ByteArray) : ByteArray :=
+  if h : 0 < nodes.size then nodes[nodes.size - 1].extract 0 20 else ByteArray.empty
 
 /-- The path from leaf `index` to the root: the 20-byte sibling at each level. -/
 def path (nodes : Array ByteArray) (index count : Nat) : ByteArray := Id.run do
@@ -134,7 +141,8 @@ def path (nodes : Array ByteArray) (index count : Nat) : ByteArray := Id.run do
   let mut left := nodes.size -- the nodes from this level on
   while size > 1 && size <= left do
     let sibling := if (i ^^^ 1) < size then i ^^^ 1 else size - 1
-    out := out ++ nodes[nodes.size - left + sibling]!.extract 0 20
+    if h : nodes.size - left + sibling < nodes.size then
+      out := out ++ nodes[nodes.size - left + sibling].extract 0 20
     left := left - size
     size := (size + 1) / 2
     i := i / 2
@@ -155,8 +163,9 @@ shred's own path ends with it, and if no data shred arrived at all then all
 made it, Merkle path included, or an empty array. -/
 def recoverSet (data code : Array ByteArray) : Array ByteArray := Id.run do
   let nobody : Array ByteArray := Array.emptyWithCapacity 0
-  if data.size != 32 || code.size != 32 then
+  if sized : data.size ≠ 32 ∨ code.size ≠ 32 then
     return nobody
+  else
   let mut model := ByteArray.empty
   for c in code do
     if c.size != 0 && model.size == 0 then
@@ -189,26 +198,29 @@ def recoverSet (data code : Array ByteArray) : Array ByteArray := Id.run do
       if codeHalf.size == 0 then
         leavesOfCode := leavesOfCode.push (Sha256.hash (leafPrefix ++ c.extract 64 (chainOffset h + 32)))
   let all := ReedSolomon.reconstruct 32 64 pieces false
-  if all.size != 64 then
+  if rebuilt : all.size ≠ 64 then
     return nobody
+  else
   if codeHalf.size == 0 then
     if leavesOfCode.size != 32 then
       return nobody
     let nodes := tree leavesOfCode
-    codeHalf := nodes[nodes.size - 1]!.extract 0 20
+    codeHalf := treeRoot nodes
   let mut leaves : Array ByteArray := Array.emptyWithCapacity 32
-  for i in [0:32] do
-    leaves := leaves.push (Sha256.hash (leafPrefix ++ all[i]! ++ chained))
+  for h : i in [0:32] do
+    have : i < 32 := h.upper
+    leaves := leaves.push (Sha256.hash (leafPrefix ++ all[i]'(by omega) ++ chained))
   let nodes := tree leaves
-  if Sha256.hash (nodePrefix ++ nodes[nodes.size - 1]!.extract 0 20 ++ codeHalf) != root then
+  if Sha256.hash (nodePrefix ++ treeRoot nodes ++ codeHalf) != root then
     return nobody
-  let mut out := data
-  for i in [0:32] do
-    if data[i]!.size == 0 then
-      let mut p := model.extract 0 64 ++ all[i]! ++ chained ++ path nodes i 32 ++ codeHalf
+  let mut out : Vector ByteArray 32 := ⟨data, by omega⟩
+  for h : i in [0:32] do
+    have : i < 32 := h.upper
+    if (data[i]'(by omega)).size == 0 then
+      let mut p := model.extract 0 64 ++ all[i]'(by omega) ++ chained ++ path nodes i 32 ++ codeHalf
       while p.size < dataPayload do
         p := p.push 0
-      out := out.set! i p
-  return out
+      out := out.set i p
+  return out.toArray
 
 end Shred

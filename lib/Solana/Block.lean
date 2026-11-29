@@ -97,12 +97,14 @@ every shred has already been verified against the leader's key (the first
 of `candidates`) as it arrived, and only what spans shreds is checked. -/
 def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) (previous previousRoot : ByteArray)
     (checked : Bool) : Report := Id.run do
-  if shreds.size == 0 then
+  if empty : shreds.size = 0 then
     return failed "no shreds"
-  let first := Shred.parse shreds[0]!
+  else
+  let start := shreds[0]'(by omega)
+  let first := Shred.parse start
   if !first.ok || !first.isData then
     return failed "the first shred is malformed"
-  if previousRoot.size == 32 && Shred.chainedRoot shreds[0]! first != previousRoot then
+  if previousRoot.size == 32 && Shred.chainedRoot start first != previousRoot then
     return failed "the block's first set does not follow the last set of its parent block"
   -- 1-3: Merkle paths, the leader's signature on each set, and the chain of sets
   let mut leaderAt := Wire.bad
@@ -110,8 +112,9 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
   let mut root := ByteArray.empty
   let mut priorRoot := ByteArray.empty
   let mut setIndex : UInt64 := 0xFFFFFFFFFFFFFFFF
-  for i in [0:shreds.size] do
-    let p := shreds[i]!
+  for hi : i in [0:shreds.size] do
+    have : i < shreds.size := hi.upper
+    let p := shreds[i]
     let h := Shred.parse p
     if !h.ok || !h.isData || h.slot != first.slot || h.index != i.toUInt64 then
       return failed s!"shred {i} is malformed or out of place"
@@ -131,9 +134,9 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
       root := r
       setIndex := h.fecSet
       sets := sets + 1
-    else if r != root || p.extract 0 64 != shreds[i - 1]!.extract 0 64 then
+    else if r != root || p.extract 0 64 != (shreds[i - 1]'(by omega)).extract 0 64 then
       return failed s!"shred {i} does not belong to its set"
-  let last := Shred.parse shreds[shreds.size - 1]!
+  let last := Shred.parse (shreds[shreds.size - 1]'(by omega))
   if last.flags &&& Shred.flagLastInSlot != Shred.flagLastInSlot then
     return failed "the last shred does not end the slot"
   -- 4-6: entries, proof of history, transaction signatures
@@ -201,7 +204,7 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
   let leader := if leaderAt < candidates.size then candidates.extract leaderAt (leaderAt + 32) else ByteArray.empty
   return ⟨"", first.slot, first.slot - first.parentOffset, leader, shreds.size, sets,
     entries.toNat, ticks.toNat, transactions.toNat, signatures.toNat, hashes, previous.size == 32, hash, bytes.toNat, parentId, bankHash, producer,
-    Shred.chainedRoot shreds[0]! first, firstCount, firstMixin, firstHash⟩
+    Shred.chainedRoot start first, firstCount, firstMixin, firstHash⟩
 
 /-- Checks a block whose shreds have not been looked at yet. -/
 def verify (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) (previous previousRoot : ByteArray) : Report :=
@@ -211,11 +214,11 @@ def verify (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) (pre
 last "data complete" mark before the end, to the end): the hash of its last entry. -/
 def lastHash (tail : Array ByteArray) : ByteArray :=
   let all := batches tail
-  if all.size == 0 then ByteArray.empty
+  if h : all.size = 0 then ByteArray.empty
   else
-    match Entry.parseBatch all[all.size - 1]! with
+    match Entry.parseBatch all[all.size - 1] with
     | none => ByteArray.empty
-    | some parsed => if parsed.size == 0 then ByteArray.empty else parsed[parsed.size - 1]!.hash
+    | some parsed => if h : parsed.size = 0 then ByteArray.empty else parsed[parsed.size - 1].hash
 
 /-- Does a block follow a parent with this blockhash and this last Merkle
 root? The block's first set must name the root, and its first entry's hash
@@ -280,10 +283,11 @@ how many sets there are. -/
 def id (shreds : Array ByteArray) (parent : UInt64) (parentId : ByteArray) : ByteArray := Id.run do
   let sets := (shreds.size + 31) / 32
   let mut leaves : Array ByteArray := Array.emptyWithCapacity (sets + 1)
-  for k in [0:sets] do
-    leaves := leaves.push (rootOf shreds[32 * k]!)
+  for h : k in [0:sets] do
+    have : k < sets := h.upper
+    leaves := leaves.push (rootOf shreds[32 * k])
   leaves := leaves.push (Sha256.hash (Fast.push32 (Fast.push64 (ByteArray.emptyWithCapacity 44) parent ++ parentId) sets.toUInt64))
   let nodes := Shred.tree leaves
-  return nodes[nodes.size - 1]!
+  return if h : 0 < nodes.size then nodes[nodes.size - 1] else ByteArray.empty
 
 end Block

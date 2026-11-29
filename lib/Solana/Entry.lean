@@ -53,8 +53,8 @@ def parseBatch (b : ByteArray) : Option (Array Entry) := Id.run do
     out := out.push ⟨Wire.u64 b o, b.extract (o + 8) (o + 40), start, q, count.toNat⟩
     o := q
   -- some producers pad each batch with zeros to fill its last shreds
-  for i in [o:b.size] do
-    if b[i]! != 0 then
+  for h : i in [o:b.size] do
+    if b[i] != 0 then
       return none
   return some out
 
@@ -76,12 +76,13 @@ def signatureRoot (signatures : Array ByteArray) : ByteArray := Id.run do
     level := level.push (Sha256.hash ((ByteArray.empty.push 0) ++ s))
   while level.size > 1 do
     let mut next : Array ByteArray := Array.emptyWithCapacity ((level.size + 1) / 2)
-    for i in [0:(level.size + 1) / 2] do
-      let left := level[2 * i]!
-      let right := if 2 * i + 1 < level.size then level[2 * i + 1]! else left
+    for h : i in [0:(level.size + 1) / 2] do
+      have : i < (level.size + 1) / 2 := h.upper
+      let left := level[2 * i]
+      let right := if h : 2 * i + 1 < level.size then level[2 * i + 1] else left
       next := next.push (Sha256.hash ((ByteArray.empty.push 1) ++ left ++ right))
     level := next
-  return if level.size == 0 then ByteArray.empty else level[0]!
+  return if h : 0 < level.size then level[0] else ByteArray.empty
 
 /-- The hash an entry must have, given the hash before it and what its
 transactions mix in (the root of their signatures; empty for an entry with none). -/

@@ -22,9 +22,9 @@ def create (cap : Nat) : Set64 := ⟨Array.replicate cap 0, 0⟩
 
 def contains (s : Set64) (k : UInt64) : Bool := Id.run do
   let mut i := k.toNat
-  for _ in [0:s.slots.size] do
+  for h : _j in [0:s.slots.size] do
     i := i &&& (s.slots.size - 1)
-    let e := s.slots[i]!
+    let e := s.slots[i]'(Wire.masked h.upper)
     if e == k then
       return true
     if e == 0 then
@@ -36,13 +36,13 @@ def contains (s : Set64) (k : UInt64) : Bool := Id.run do
 def insert (s : Set64) (k : UInt64) : Set64 := Id.run do
   let ⟨slots, count⟩ := s
   let mut i := k.toNat
-  for _ in [0:slots.size] do
+  for h : _j in [0:slots.size] do
     i := i &&& (slots.size - 1)
-    let e := slots[i]!
+    let e := slots[i]'(Wire.masked h.upper)
     if e == k then
       return ⟨slots, count⟩
     if e == 0 then
-      return ⟨slots.set! i k, (count.toUInt64 + 1).toNat⟩
+      return ⟨slots.set i k (Wire.masked h.upper), (count.toUInt64 + 1).toNat⟩
     i := i + 1
   return ⟨slots, count⟩
 
@@ -89,9 +89,9 @@ def capacity (n : Nodes) : Nat := n.index.size / 2
 /-- Row of the node whose key is `b[o .. o + 32)`, or `notFound`. -/
 def find (n : Nodes) (b : ByteArray) (o : Nat) : Nat := Id.run do
   let mut i := (Wire.u64 b o).toNat
-  for _ in [0:n.index.size] do
+  for h : _j in [0:n.index.size] do
     i := i &&& (n.index.size - 1)
-    let e := n.index[i]!
+    let e := n.index[i]'(Wire.masked h.upper)
     if e == 0 then
       return notFound
     if Wire.eqAt n.keys ((e - 1) * 32).toNat b o 32 then
@@ -106,26 +106,26 @@ def cell (info : Array UInt64) (row field : Nat) : Nat :=
 /-- A field of a row; zero if there is no such row. -/
 def get (n : Nodes) (row field : Nat) : UInt64 :=
   let i := cell n.info row field
-  if i < n.info.size then n.info[i]! else 0
+  if h : i < n.info.size then n.info[i] else 0
 
 def set (n : Nodes) (row field : Nat) (v : UInt64) : Nodes :=
   let ⟨index, keys, info, count⟩ := n
   let i := cell info row field
-  ⟨index, keys, if i < info.size then info.set! i v else info, count⟩
+  ⟨index, keys, if h : i < info.size then info.set i v else info, count⟩
 
 /-- Appends a row for a key that is not present. A full table is left as it is. -/
 def append (n : Nodes) (b : ByteArray) (o : Nat) : Nodes := Id.run do
   let ⟨index, keys, info, count⟩ := n
   let mut i := (Wire.u64 b o).toNat
-  for _ in [0:index.size] do
+  for h : _j in [0:index.size] do
     i := i &&& (index.size - 1)
-    if index[i]! == 0 then
+    if index[i]'(Wire.masked h.upper) == 0 then
       let mut info := info
       for _ in [0:fields] do
         info := info.push 0
       let key := if o < b.size then b.extract o (o + 32) else ByteArray.empty
       let next := count.toUInt64 + 1
-      return ⟨index.set! i next, keys ++ key, info, next.toNat⟩
+      return ⟨index.set i next (Wire.masked h.upper), keys ++ key, info, next.toNat⟩
     i := i + 1
   return ⟨index, keys, info, count⟩
 
