@@ -458,10 +458,8 @@ saves it in the directory, unless it is there already. -/
 def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) : IO Unit := do
   let seed ← IO.getRandomBytes 32
   let pubkey := Ed25519.publicKey seed
-  let sock ← Sys.udpSocket
-  let _ ← Sys.bind sock 0 0
-  Sys.setTimeout sock 20 20
-  Sys.setRecvBuffer sock 8388608
+  let port ← Udp.bind 0 0 20
+  Sys.setRecvBuffer port.sock 8388608
   let unknown := Sbpf.zeros ByteArray.empty 32
   let mut candidates := ByteArray.empty
   let mut peers : Array RunBlock.Peer := Array.emptyWithCapacity 0
@@ -480,7 +478,7 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
         candidates := keys
         peers := sample
         learned := now
-      let (got, asked) ← RunBlock.fetch sock seed pubkey peers slot 0 4000
+      let (got, asked) ← RunBlock.fetch port seed pubkey peers slot 0 4000
       peers := asked
       let shreds := got.block
       if shreds.size != 0 then

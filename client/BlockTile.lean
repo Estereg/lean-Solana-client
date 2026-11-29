@@ -27,8 +27,8 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
   let m := sh.metrics
   let sock ← Sys.udpSocket
   let _ ← Sys.bind sock 0 0
-  Sys.setTimeout sock 20 20
   Sys.setRecvBuffer sock 8388608
+  let port ← Udp.over sock 20 64 Xdp.Port.off sh.ring
   -- keys that led recently, newest first: the next leader is usually one of them
   let mut leaders := ByteArray.emptyWithCapacity (32 * 64)
   let mut lastSlot : UInt64 := 0
@@ -55,7 +55,7 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
         if j % stride == turn.toNat % stride && peers.size < 24 then
           peers := peers.push known[j]
       let t0 ← Sys.nowMs
-      let (got, asked) ← RunBlock.fetch sock cfg.seed cfg.pubkey peers slot 0 6000
+      let (got, asked) ← RunBlock.fetch port cfg.seed cfg.pubkey peers slot 0 6000
       m.add M.blockRequests got.requests
       let shreds := got.block
       if h : shreds.size = 0 then
@@ -63,7 +63,7 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
       else
         -- the end of the parent block: its blockhash and its last Merkle root tie this block to it
         let parent := slot - (Shred.parse shreds[0]).parentOffset
-        let (tail, _) ← RunBlock.fetch sock cfg.seed cfg.pubkey asked parent 64 3000
+        let (tail, _) ← RunBlock.fetch port cfg.seed cfg.pubkey asked parent 64 3000
         m.add M.blockRequests tail.requests
         let (previous, previousRoot) := RunBlock.ending tail
         let t1 ← Sys.nowMs

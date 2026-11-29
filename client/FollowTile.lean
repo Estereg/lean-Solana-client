@@ -246,8 +246,8 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
   -- a socket of its own, to ask validators for the shreds turbine did not bring
   let sock ← Sys.udpSocket
   let _ ← Sys.bind sock 0 0
-  Sys.setTimeout sock 20 20
   Sys.setRecvBuffer sock 4194304
+  let port ← Udp.over sock 20 64 Xdp.Port.off sh.ring
   let mut snap ← Directory.read sh.directory
   let mut turn := which.toUInt64
   -- keys that led recently, newest first, then every key known from gossip
@@ -291,7 +291,7 @@ def followTile (sh : Shared) (cfg : Config) (ring : Ipc.Ring) (which : Nat) : IO
           let repair := snap.field row Nodes.fRepair
           if peers.size < 16 && repair != 0 && snap.field row Nodes.fShred == cfg.shredVersion then
             peers := peers.push ⟨snap.keys.extract (32 * row) (32 * row + 32), addrIp repair, addrPort repair, 0⟩
-        let (got, asked) ← RunBlock.fetchFrom sock cfg.seed cfg.pubkey peers s.slot 0 800 s.data s.last
+        let (got, asked) ← RunBlock.fetchFrom port cfg.seed cfg.pubkey peers s.slot 0 800 s.data s.last
         m.add M.blockRequests got.requests
         -- kept for next time: those that answered, unless some of what they were asked for never came
         let mut answered : Array RunBlock.Peer := Array.emptyWithCapacity 16

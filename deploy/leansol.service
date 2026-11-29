@@ -21,6 +21,9 @@ StandardOutput=null
 StandardError=journal
 Restart=always
 RestartSec=5
+# With --net xdp (experimental, for a network card dedicated to the validator; see the README's
+# "How datagrams move") the node also needs, until its port is set up:
+#   AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_BPF CAP_IPC_LOCK
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/leansol

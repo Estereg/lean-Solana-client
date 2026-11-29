@@ -1,6 +1,7 @@
 import Sys
 import Fmt
 import Net.Ip
+import Net.Udp
 import Encoding.Base58
 import Solana.Block
 import Solana.Repair
@@ -154,7 +155,7 @@ lacks, one validator per shred, and asks again only for those still missing
 after a while. With `tail` non-zero only the last `tail` shreds are fetched
 (enough to read how a block ends). On return `have_ == wanted` if everything
 asked for arrived. -/
-def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
+def fetchFrom (port : Udp.Port) (seed pubkey : ByteArray) (peers0 : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
     (already : Array ByteArray) (knownLast : Nat) : IO (Fetch × Array Peer) := do
   let mut peers := peers0
   let mut shreds : Vector ByteArray Shred.maxData := Vector.replicate Shred.maxData ByteArray.empty
@@ -185,7 +186,7 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
     if h : last >= Shred.maxData then
       for p in peers do
         if p.state != 2 || round % 4 == 0 then
-          let _ ← Sys.sendTo sock p.ip p.port (Repair.request Repair.highestWindowIndex seed pubkey p.key now nonce slot 0)
+          port.send p.ip p.port (Repair.request Repair.highestWindowIndex seed pubkey p.key now nonce slot 0)
           nonce := nonce + 1
           requests := requests + 1
     else
@@ -207,7 +208,7 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
           -- (with nobody to ask there is nothing to send)
           if h3 : chosen < peers.size then
             let p := peers[chosen]'h3
-            let _ ← Sys.sendTo sock p.ip p.port (Repair.request Repair.windowIndex seed pubkey p.key now nonce slot i.toUInt64)
+            port.send p.ip p.port (Repair.request Repair.windowIndex seed pubkey p.key now nonce slot i.toUInt64)
             nonce := nonce + 1
             requests := requests + 1
             sent := sent + 1
@@ -217,7 +218,7 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
     -- listen for a while
     let listenUntil := now + (if last >= Shred.maxData then 300 else 100)
     repeat
-      let d ← Sys.recvFrom sock 1500
+      let d ← port.recv
       if d.data.size == 0 then
         if (← Sys.nowMs) >= listenUntil then
           break
@@ -231,7 +232,7 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
           if d.data.size == 132 then
             -- a stranger's ping: prove we hold our key, then it will answer
             if Repair.isPing d.data then
-              let _ ← Sys.sendTo sock d.ip d.port (Repair.pong seed pubkey d.data)
+              port.send d.ip d.port (Repair.pong seed pubkey d.data)
               pings := pings + 1
           else if d.data.size == Shred.dataPayload + 4 then
             let p := d.data.extract 0 Shred.dataPayload
@@ -256,9 +257,9 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
   return (⟨shreds.toArray, last, have_, requests, pings, first, wanted⟩, peers)
 
 /-- `fetchFrom` with nothing in hand. -/
-def fetch (sock : UInt64) (seed pubkey : ByteArray) (peers : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
+def fetch (port : Udp.Port) (seed pubkey : ByteArray) (peers : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
     : IO (Fetch × Array Peer) :=
-  fetchFrom sock seed pubkey peers slot tail budgetMs (Array.emptyWithCapacity 0) Shred.maxData
+  fetchFrom port seed pubkey peers slot tail budgetMs (Array.emptyWithCapacity 0) Shred.maxData
 
 def magic : ByteArray := "LSBLOCK1".toUTF8
 
@@ -373,12 +374,10 @@ def main : IO Unit := do
   IO.println s!"slot         {slot} (the cluster is at {tip})"
   IO.println s!"asking       {peers.size} of {known} validators with a repair address; {candidates.size / 32} keys could be the leader"
 
-  let sock ← Sys.udpSocket
-  let _ ← Sys.bind sock 0 0
-  Sys.setTimeout sock 20 20
-  Sys.setRecvBuffer sock 8388608
+  let port ← Udp.bind 0 0 20
+  Sys.setRecvBuffer port.sock 8388608
   let t0 ← Sys.nowMs
-  let (got, asked) ← fetch sock seed pubkey peers slot 0 12000
+  let (got, asked) ← fetch port seed pubkey peers slot 0 12000
   let t1 ← Sys.nowMs
   let mut answered := 0
   for p in asked do
@@ -396,7 +395,7 @@ def main : IO Unit := do
     -- the parent's blockhash, from the end of the parent block: its last batch of entries
     let first := Shred.parse (shreds[0]'(by omega))
     let parent := slot - first.parentOffset
-    let (tail, _) ← fetch sock seed pubkey asked parent 64 6000
+    let (tail, _) ← fetch port seed pubkey asked parent 64 6000
     let (previous, previousRoot) := ending tail
     let t2 ← Sys.nowMs
     let r := Block.verify shreds candidates Wire.bad previous previousRoot

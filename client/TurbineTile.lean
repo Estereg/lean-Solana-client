@@ -1,4 +1,5 @@
 import Layout
+import Net.Udp
 import Solana.Shred
 
 /-!
@@ -15,8 +16,8 @@ and hands the rest to the block tile.
 
 def turbineTile (sh : Shared) : IO Unit := do
   Sys.dieWithParent
-  Sys.setTimeout sh.tvuSock 20 200
+  let port ← Udp.over sh.tvuSock 200 64 Xdp.Port.off sh.ring
   repeat
-    let d ← Sys.recvFrom sh.tvuSock 1500
+    let d ← port.recv
     if d.data.size != 0 then
       routeShred sh d.data

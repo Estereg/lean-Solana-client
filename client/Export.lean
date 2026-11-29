@@ -58,6 +58,7 @@ def json (sh : Shared) (cfg : Config) (withNodes : Bool) : IO String := do
   s := s ++ s!"  \"identity\": \"{Base58.encode cfg.pubkey}\",\n"
   -- the port gossip tells validators to send this node's votes to (where `leansol vote` takes them); 0 for none
   s := s ++ s!"  \"votePort\": {cfg.votePort},\n"
+  s := s ++ s!"  \"net\": \"{cfg.net}\",\n"
   s := s ++ s!"  \"timestampMs\": {← Sys.nowMs},\n"
   s := s ++ s!"  \"uptimeSeconds\": {← uptimeSeconds sh},\n"
   s := s ++ s!"  \"tipSlot\": {← m.get M.tipSlot},\n"

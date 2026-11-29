@@ -307,16 +307,16 @@ def place (links : Array Link) : Nat := Id.run do
 def put (links : Array Link) (k : Nat) (l : Link) : Array Link := if h : k < links.size then links.set k l else links.push l
 
 /-- Ends a connection with one of the validators' codes, telling the other side. -/
-def shut (sock : UInt64) (l : Link) (code : UInt64) (reason : String) : IO Link := do
+def shut (port : Udp.Port) (l : Link) (code : UInt64) (reason : String) : IO Link := do
   if l.conn.closed then
     return l
   let (c, packet) := if l.conn.established then l.conn.shut code reason else l.conn.goodbye
-  let _ ← Sys.sendTo sock l.ip l.port packet
+  port.send l.ip l.port packet
   return { l with conn := c }
 
-def send (sock : UInt64) (l : Link) (packets : Array ByteArray) : IO Unit := do
+def send (port : Udp.Port) (l : Link) (packets : Array ByteArray) : IO Unit := do
   for p in packets do
-    let _ ← Sys.sendTo sock l.ip l.port p
+    port.send l.ip l.port p
 
 /-- The vote address of each validator the node knows of with this shred version, from its `/nodes.json`. -/
 def listing (nodeIp : UInt32) (nodePort : UInt16) (version : UInt64) : IO (Array (ByteArray × UInt64)) := do
@@ -424,11 +424,10 @@ def main : IO Unit := do
   if Sys.isErr (← Sys.bind sock 0 listen.toUInt16) then
     fail s!"cannot take UDP port {listen}"
   Sys.setRecvBuffer sock 0x1000000
-  Sys.setTimeout sock 20 1
-  let events ← Sys.udpSocket
-  if Sys.isErr (← Sys.bind events 0x7F000001 eventsPort.toUInt16) then
+  let udp ← Udp.over sock 1 64 Xdp.Port.off true
+  let events ← Udp.bind 0x7F000001 eventsPort.toUInt16 1
+  if events.failed then
     fail s!"cannot take UDP port {eventsPort} on 127.0.0.1"
-  Sys.setTimeout events 20 1
   IO.println s!"voting as {Base58.encode me} for {voteAccount}, BLS key {short cfg.bls}; votes taken on UDP port {listen}, the executor heard on 127.0.0.1:{eventsPort}; shred version {version}; record {record}{if recalled.size >= 8 then s!", from slot {Wire.u64 recalled 0}" else ", empty"}{if shadow then "; in shadow: nothing is sent" else ""}"
 
   let begun := (← IO.monoMsNow).toUInt64
@@ -452,7 +451,7 @@ def main : IO Unit := do
       break
     -- ------------------------------------------------ what the executor reports
     for _ in [0:16] do
-      let got ← Sys.recvFrom events 128
+      let got ← events.recv
       let d := got.data
       if d.size == 0 then
         break
@@ -522,7 +521,7 @@ def main : IO Unit := do
       for h : k in [0:ls.size] do
         let l := ls[k]
         if !l.conn.closed && l.node.size == 32 && (!(among ids l.node) || (l.out && !side.sending)) then
-          links := put links k (← shut sock l 3 "NOT_ADMITTED")
+          links := put links k (← shut udp l 3 "NOT_ADMITTED")
       let mut known : UInt64 := 0
       for x in peers do
         if x.addr != 0 then
@@ -530,7 +529,7 @@ def main : IO Unit := do
       IO.println s!"{peers.size} validators to exchange votes with, {known} with a known vote address; this one {if side.sending then "sends to them" else if shadow then "would send to them (shadow)" else "is not among them: it sends nothing"}"
     -- ------------------------------------------------ datagrams from other validators
     for _ in [0:256] do
-      let got ← Sys.recvFrom sock 2048
+      let got ← udp.recv
       let d := got.data
       if d.size < 20 then
         break
@@ -557,7 +556,7 @@ def main : IO Unit := do
       if h : k < links.size then
         let l := links[k]
         let (c0, answers) := l.conn.receive d
-        send sock l answers
+        send udp l answers
         let mut lk : Link := { l with conn := c0, heard := now }
         if c0.established && !l.out && l.node.size == 0 then
           -- who has connected: one of the validators, with no more than one other connection
@@ -567,16 +566,16 @@ def main : IO Unit := do
             if !x.out && !x.conn.closed && x.node == who then
               theirs := theirs + 1
           if who == me || !(among ids who) then
-            lk ← shut sock lk 3 "NOT_ADMITTED"
+            lk ← shut udp lk 3 "NOT_ADMITTED"
           else if theirs >= 2 then
-            lk ← shut sock lk 5 "TOO_MANY_CONNECTIONS"
+            lk ← shut udp lk 5 "TOO_MANY_CONNECTIONS"
           else
             lk := { lk with node := who }
         if c0.established && l.out && c0.tls.peer != l.node then
-          lk ← shut sock lk 2 "INVALID_IDENTITY"
+          lk ← shut udp lk 2 "INVALID_IDENTITY"
         if l.out && c0.received.size != 0 then
           -- (a connection this side opened only sends)
-          lk ← shut sock lk 6 "FLOODING"
+          lk ← shut udp lk 6 "FLOODING"
         else if !l.out && lk.node.size == 32 then
           for message in c0.received do
             let (budget, ok) := lk.budget.take perSecond 100 now
@@ -600,7 +599,7 @@ def main : IO Unit := do
           for m in due do
             let (after, packet) := c.datagram m
             c := after
-            let _ ← Sys.sendTo sock l.ip l.port packet
+            udp.send l.ip l.port packet
           links := put links k { l with conn := c, sent := now }
     -- ------------------------------------------------ upkeep, every 20 ms
     if now - lastUpkeep >= 20 then
@@ -615,15 +614,15 @@ def main : IO Unit := do
             links := put links k { l with conn := { c with closed := true, error := if c.established then "nothing heard for 6 seconds" else "no handshake within 2 seconds" } }
           else if l.out && !c.established && now - l.sent > 300 then
             let (after, packets) := c.again
-            send sock l packets
+            send udp l packets
             links := put links k { l with conn := after, sent := now }
           else if l.out && c.established && now - l.sent >= 2000 then
             let (after, packet) := c.ping
-            let _ ← Sys.sendTo sock l.ip l.port packet
+            udp.send l.ip l.port packet
             links := put links k { l with conn := after, sent := now }
           else
             let (after, packets) := c.tick
-            send sock l packets
+            send udp l packets
             links := put links k { l with conn := after }
     -- ------------------------------------------------ a connection to every peer, opened again about a second after it closes
     if side.sending && now - lastDial >= 250 then
@@ -641,18 +640,20 @@ def main : IO Unit := do
               IO.println s!"to {short l.node} at {Ip.toString l.ip}:{l.port}: {l.conn.error}"
               x := { x with said := l.conn.error }
             else if live && packAddr l.ip l.port != x.addr then
-              links := put links x.link (← shut sock l 1 "PEER_MOVED")
+              links := put links x.link (← shut udp l 1 "PEER_MOVED")
         if !live && x.node != me && x.addr != 0 && now - x.dialed >= 1000 && place links < 0x10000 then
           let fresh ← IO.getRandomBytes 78
           let n := place links
           let ip := addrIp x.addr
           let p := addrPort x.addr
           let (c, hello) := Quic.connect (fresh.extract 0 32) (fresh.extract 32 64) (idAt n (fresh.extract 64 70)) (fresh.extract 70 78) seed me s!"{Ip.toString ip}.{p}.sol" "alpenglow-v1"
-          let _ ← Sys.sendTo sock ip p hello
+          udp.send ip p hello
           links := put links n ⟨c, ip, p, x.node, true, now, now, now, ⟨0, now⟩, 0⟩
           x := { x with link := n, dialed := now }
         if h3 : j < peers.size then
           peers := peers.set j x
+    -- (what was queued to send this round goes now)
+    udp.flush
     -- ------------------------------------------------ a word now and then, and every ten seconds STATE/vote.json for the node's summary
     if now - lastStatus >= 10000 then
       lastStatus := now

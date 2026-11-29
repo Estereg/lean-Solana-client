@@ -1,4 +1,5 @@
 import Ipc
+import Net.Xdp
 import Tally
 import Solana.Shred
 
@@ -108,6 +109,8 @@ def slotsRepaired : Nat := 229
 def blocksUnlinked : Nat := 230
 /-- Blocks verified against the leader the schedule names for their slot (not merely a node known from gossip). -/
 def blocksScheduled : Nat := 231
+/-- 1 once net-rx has taken the AF_XDP program off the card (see `netRx`): net-tx then sends through the kernel. -/
+def xdpOff : Nat := 232
 
 end M
 
@@ -139,6 +142,8 @@ structure Config where
   turns (`STATE/live/stakes-EPOCH.bin`, for the schedules of the epochs after the snapshot's) and the vote
   service's counters (`STATE/vote.json`); empty for none. -/
   stateDir : String
+  /-- how the port's datagrams move (AF_XDP, io_uring or system calls), as said in the log -/
+  net : String
   /-- Where every verified block is saved for `leansol replay --live` to execute; empty for nowhere. -/
   spool : String
 
@@ -161,6 +166,10 @@ structure Shared where
   /-- A small shared table of the blocks verified so far, so that a tile can find the parent of a
   block another tile verified (see `FollowTile`). -/
   seenBase : UInt64
+  /-- The port on the network card's queues (`Xdp.setUp`), or `Xdp.Port.off`. -/
+  xdp : Xdp.Port
+  /-- whether sockets may be served through io_uring (not with `--net socket`) -/
+  ring : Bool
 
 def noFd : UInt64 := 0xFFFFFFFFFFFFFFFF
 

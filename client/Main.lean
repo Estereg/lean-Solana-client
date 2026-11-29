@@ -40,6 +40,14 @@ def usage : String :=
   "  --vote-port N       tell validators, in gossip, to send their votes to UDP port N, where\n" ++
   "                      `leansol vote` takes them (it must be reachable from the internet)\n" ++
   "  --follow-tiles N    processes that assemble and verify the blocks received that way (default 6)\n" ++
+  "  --net uring|socket|xdp  how the port's datagrams are moved: uring (the default) through io_uring,\n" ++
+  "                      falling back to one system call a datagram (socket) where the kernel forbids it;\n" ++
+  "                      xdp (experimental) takes them from the network card's queues with AF_XDP, for a\n" ++
+  "                      card that carries nothing else that matters: it attaches a program to the card\n" ++
+  "                      that carries the default route, and needs CAP_NET_RAW, CAP_NET_ADMIN, CAP_BPF and\n" ++
+  "                      CAP_IPC_LOCK (dropped once it is set up). If nothing arrives for 5 s the program\n" ++
+  "                      is taken off again. Zero-copy is not offered: on a ConnectX-6 Lx it starved the\n" ++
+  "                      card's receive queues and cut the whole machine off the network\n" ++
   "  --state DIR         a store loaded by `leansol snapshot`: the stakes in its manifest give the\n" ++
   "                      leader schedule, and each block must then be signed by its slot's leader\n" ++
   "  --spool DIR         save every block verified that way in DIR, for `leansol replay --live` to execute\n" ++
@@ -186,6 +194,7 @@ def main : IO Unit := do
   let mut tvuPort : UInt16 := 0
   let mut votePort : UInt16 := 0
   let mut followTiles := 6
+  let mut net := "uring"
   let mut spool := ""
   let mut stateDir := ""
   let mut duration := 0
@@ -231,6 +240,10 @@ def main : IO Unit := do
         votePort := (← numberArg a v).toUInt16
       else if a == "--follow-tiles" then
         followTiles := ← numberArg a v
+      else if a == "--net" then
+        if v != "xdp" && v != "uring" && v != "socket" then
+          die "--net takes xdp, uring or socket"
+        net := v
       else if a == "--state" then
         stateDir := v
       else if a == "--spool" then
@@ -307,6 +320,20 @@ def main : IO Unit := do
   Sys.setRecvBuffer sock 0x800000
   Sys.setTimeout sock 20 500
   let boundPort ← Sys.localPort sock
+  -- how the port's datagrams move: the network card's queues if this process may set that up (then it
+  -- needs no privileges any more), else io_uring, else a system call each
+  let mut xdp := Xdp.Port.off
+  if net == "xdp" then
+    let (x, why) ← Xdp.setUp sock boundPort ""
+    xdp := x
+    if x.queues.size == 0 then
+      IO.eprintln s!"leansol: AF_XDP is not used ({why}): io_uring instead"
+  let _ ← Sys.dropCapabilities
+  let probe ← Uring.Ring.create sock 0 1 0
+  if probe.fd != 0 then
+    Sys.close probe.fd
+  let netMode := if xdp.queues.size != 0 then xdp.mode else if net != "socket" && probe.fd != 0 then "io_uring" else "system calls"
+  IO.eprintln s!"leansol: UDP port {boundPort} by {netMode}"
   let outsetUs := (← Sys.nowMs) * 1000
   -- the leader schedule, if a snapshot has been loaded: computed once here, inherited by every tile
   let mut schedule := ByteArray.empty
@@ -326,7 +353,7 @@ def main : IO Unit := do
     { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule,
       shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout.toUInt32,
       cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool,
-      stateDir := stateDir }
+      stateDir := stateDir, net := netMode }
   -- the HTTP endpoint is opened here, before forking, so that a port that
   -- is already taken is reported instead of silently missing
   let mut httpFd := noFd
@@ -363,7 +390,7 @@ def main : IO Unit := do
   let sh : Shared :=
     { metrics := metrics, sock := sock, toVerify := toVerify, toGossip := toGossip,
       toNet := toNet, gossipWaiter := gossipWaiter, directory := directory, httpFd := httpFd,
-      tvuSock := tvuSock, toBlocks := toBlocks, seenBase := seenBase }
+      tvuSock := tvuSock, toBlocks := toBlocks, seenBase := seenBase, xdp := xdp, ring := net != "socket" }
   let startMs ← IO.monoMsNow
   metrics.set M.startMs startMs.toUInt64
 

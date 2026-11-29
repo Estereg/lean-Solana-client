@@ -334,16 +334,16 @@ structure Datagram where
   ip : UInt32
   port : UInt16
 
-/-- Receives one datagram of at most `max` bytes. On timeout or error the
-returned datagram is empty. -/
-def recvFrom (fd : UInt64) (max : Nat) : IO Datagram := do
+/-- Receives one datagram of at most `max` bytes, with `recvfrom` flags (`MSG_DONTWAIT` = 0x40 not to
+wait). On timeout or error the returned datagram is empty. -/
+def recvFromWith (fd : UInt64) (max : Nat) (flags : UInt64) : IO Datagram := do
   let buf := scratch max
   let p := Unsafe.addr buf
   let sa := sockaddr 0 0
   let sp := Unsafe.addr sa
   let len := int32 16
   let lp := Unsafe.addr len
-  let r ← syscall 45 fd (p + 24) max.toUInt64 0 (sp + 24) (lp + 24)
+  let r ← syscall 45 fd (p + 24) max.toUInt64 flags (sp + 24) (lp + 24)
   if isErr r then
     return ⟨ByteArray.empty, 0, 0⟩
   let buf ← setSize buf r
@@ -355,6 +355,20 @@ def recvFrom (fd : UInt64) (max : Nat) : IO Datagram := do
   let a3 ← Mem.load8 (sp + 31)
   let ip := (a0 <<< 24) ||| (a1 <<< 16) ||| (a2 <<< 8) ||| a3
   return ⟨buf, ip.toUInt32, ((p0 <<< 8) ||| p1).toUInt16⟩
+
+/-- Receives one datagram of at most `max` bytes. On timeout or error the
+returned datagram is empty. -/
+def recvFrom (fd : UInt64) (max : Nat) : IO Datagram := recvFromWith fd max 0
+
+/-- Gives up every capability, ambient ones included: for a process whose privileged setting up is done. -/
+def dropCapabilities : IO Bool := do
+  let _ ← syscall 157 47 4 0 0 0 0
+  let b := scratch 32
+  let p := Unsafe.addr b + 24
+  Mem.fill p 0 32
+  Mem.store32 p 0x20080522
+  let r ← syscall 126 p (p + 8) 0 0 0 0
+  return b.size == 0 && !(isErr r)
 
 -- ---------------------------------------------------- large files and pipes
 

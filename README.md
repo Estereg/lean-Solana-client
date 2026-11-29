@@ -969,12 +969,24 @@ flowchart LR
 
 | tile | what it does | file |
 |---|---|---|
-| **net-rx** | blocks in `recvfrom`, fans datagrams out to the verify tiles | [`client/NetTiles.lean`](client/NetTiles.lean) |
+| **net-rx** | waits for datagrams ([how](#how-datagrams-move)), fans them out to the verify tiles | [`client/NetTiles.lean`](client/NetTiles.lean) |
 | **verify** ×N | splits messages into records, runs Ed25519 on each, forwards only what verified | [`client/VerifyTile.lean`](client/VerifyTile.lean) |
 | **gossip** | the protocol: identity, CRDS store, bloom filters, pull requests, pongs | [`client/GossipTile.lean`](client/GossipTile.lean) |
-| **net-tx** | sleeps on its futex, sends what gossip queues | [`client/NetTiles.lean`](client/NetTiles.lean) |
+| **net-tx** | sleeps on its futex, sends what gossip queues, a batch at a time | [`client/NetTiles.lean`](client/NetTiles.lean) |
 | **http** (optional) | serves `/metrics` and `/nodes.json` from the shared pages | [`client/HttpTile.lean`](client/HttpTile.lean) |
 | **supervisor** | forks the tiles, watches them, draws the dashboard from shared counters | [`client/Main.lean`](client/Main.lean) |
+
+#### How datagrams move
+
+Every UDP port, the node's and those of the vote service, repair and the executor's fetchers, is a [`Udp.Port`](lib/Net/Udp.lean), served one of three ways, chosen with `--net` for the node and automatically elsewhere:
+
+- **io_uring** (the default; [`lib/Net/Uring.lean`](lib/Net/Uring.lean)). 64 receives always wait in the kernel, each with its own buffer; sends queue up and go together. One `io_uring_enter` passes any number of both.
+- **system calls** (`--net socket`, and the fallback wherever the kernel forbids io_uring: a container's seccomp filter, `kernel.io_uring_disabled`, kernels before 5.11). One `recvfrom` or `sendto` a datagram.
+- **AF_XDP** (`--net xdp`, experimental; [`lib/Net/Xdp.lean`](lib/Net/Xdp.lean)). A 25-instruction eBPF program, assembled in Lean, runs in the network card's driver. Unfragmented IPv4 UDP to the node's port goes into an AF_XDP socket on each of the card's receive queues; every other frame goes on to the kernel. Sends are whole Ethernet frames, with IPv4 and UDP checksums, to the gateway named by the kernel's own route and neighbour tables. Datagrams for anywhere else (loopback, the local network, other interfaces) go through the kernel socket, which stays bound beside it. Setting it up needs `CAP_NET_RAW`, `CAP_NET_ADMIN`, `CAP_BPF` and `CAP_IPC_LOCK`, all dropped once it is done.
+
+AF_XDP is for a card dedicated to the validator. It copies frames out (`XDP_COPY`); zero-copy is not offered. **Zero-copy cut this project's server off the network twice:** on a ConnectX-6 Lx shared with other services, zero-copy sockets get receive queues of their own, which only steered traffic reaches. With all traffic spread over the card's queues as usual, the driver could not refill them, nothing reached the machine's network stack (SSH included) for nine minutes each time, and the hosting company rebooted it. If nothing arrives for 5 seconds, net-rx now takes the program off the card itself (`BPF_LINK_DETACH`), and net-tx sends through the kernel. The program is attached by a BPF link that this process holds, so it is gone when the node stops. The copying path is tested end to end over a virtual Ethernet pair in a network namespace, and has not been run on a physical card.
+
+At this node's rates (about 12,000 datagrams a second in) the kernel's path costs it 14% of one core, so the gain is small here; it matters to a validator that leads slots or relays shreds at scale.
 
 The split is also a security boundary: the gossip tile, which holds the identity key and the state, only ever sees input that a verify tile has authenticated.
 

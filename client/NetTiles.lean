@@ -1,22 +1,36 @@
 import Layout
+import Net.Udp
 import Solana.Shred
 
 /-!
 # net-rx and net-tx
 
-Two tiles share the one UDP socket. `net-rx` blocks in `recvfrom` and fans
-datagrams out to the verify tiles; `net-tx` sleeps on its ring's futex and
-sends whatever the gossip tile queues. Neither looks inside a packet.
+Two tiles share the one UDP port. `net-rx` waits for datagrams (on the network
+card's queues with AF_XDP, or through io_uring, or in `recvfrom`) and fans them
+out to the verify tiles; `net-tx` sleeps on its ring's futex and sends whatever
+the gossip tile queues, a batch at a time. Neither looks inside a packet.
 -/
 
 def netRx (sh : Shared) : IO Unit := do
   let n := sh.toVerify.size
+  let mut port ← Udp.over sh.sock 500 64 sh.xdp sh.ring
   if h : n ≠ 0 then
     let mut count : UInt64 := 0
+    -- waits of 500 ms in a row in which nothing came
+    let mut quiet : UInt64 := 0
     repeat
-      let dg ← Sys.recvFrom sh.sock 1500
+      let dg ← port.recv
       if dg.data.size == 0 then
+        quiet := quiet + 1
+        -- Nothing at all for 5 s with AF_XDP on: the card may be dropping everything (zero-copy did, on a
+        -- ConnectX-6 Lx, cutting the whole machine off), so the program comes off and the kernel takes over.
+        if quiet >= 10 && port.xdp.queues.size != 0 then
+          port.xdp.detach
+          sh.metrics.set M.xdpOff 1
+          IO.eprintln "leansol: nothing received for 5 s through AF_XDP: the program is taken off the card, the kernel's socket goes on"
+          port ← Udp.over sh.sock 500 64 Xdp.Port.off sh.ring
         continue
+      quiet := 0
       if sh.tvuSock == sh.sock && (dg.data.size == Shred.dataPayload || dg.data.size == Shred.codePayload)
           && Wire.u32 dg.data 0 > 5 then
         -- Gossip and shreds share this socket. A gossip message starts with its kind, a number from 0 to 5;
@@ -31,11 +45,22 @@ def netRx (sh : Shared) : IO Unit := do
       count := count + 1
 
 def netTx (sh : Shared) : IO Unit := do
+  -- (it only sends: no receives of its own waiting on the socket net-rx reads)
+  let mut port ← Udp.over sh.sock 500 0 sh.xdp sh.ring
   repeat
+    if port.xdp.queues.size != 0 && (← sh.metrics.get M.xdpOff) != 0 then
+      port ← Udp.over sh.sock 500 0 Xdp.Port.off sh.ring
     match (← sh.toNet.recv 500) with
     | none => pure ()
-    | some msg =>
-      let r ← Sys.sendTo sh.sock (addrIp msg.tag) (addrPort msg.tag) msg.data
-      if !(Sys.isErr r) then
+    | some first =>
+      -- this one and whatever else is queued already go as one batch
+      let mut msg := first
+      let mut more := true
+      while more do
+        port.send (addrIp msg.tag) (addrPort msg.tag) msg.data
         sh.metrics.add M.txPackets 1
         sh.metrics.add M.txBytes msg.data.size.toUInt64
+        match ← sh.toNet.pop with
+        | none => more := false
+        | some m => msg := m
+      port.flush
