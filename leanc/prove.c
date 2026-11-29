@@ -42,7 +42,7 @@ typedef struct {
   void *ptr;
   int nargs, args; // args: offset in pool
   int lin;         // A_LIN: index in lins
-  i64 ub;          // no value of this atom is above it (INF: not known)
+  i64 ub, lb;      // no value of this atom is above ub (INF: not known) or below lb
   int def, ndef;   // rows of defs that hold of this atom wherever it is met
   int head;        // the newest fact that mentions it (index + 1 into links)
   int next;
@@ -87,7 +87,12 @@ static Lin latom(int a) {
   l.n = 1, l.at[0] = a, l.k[0] = 1;
   return l;
 }
-static bool leq(const Lin *a, const Lin *b) { return memcmp(a, b, sizeof *a) == 0; }
+static bool leq(const Lin *a, const Lin *b) {
+  if (a->c != b->c || a->n != b->n) return false;
+  for (int i = 0; i < a->n; i++)
+    if (a->at[i] != b->at[i] || a->k[i] != b->k[i]) return false;
+  return true;
+}
 
 // r = ka*a + kb*b; false if a number leaves 64 bits or there are too many atoms
 static bool ladd(Lin *r, const Lin *a, i64 ka, const Lin *b, i64 kb) {
@@ -117,6 +122,16 @@ static bool ladd(Lin *r, const Lin *a, i64 ka, const Lin *b, i64 kb) {
 static bool lsub(Lin *r, Lin a, Lin b, i64 c) { // r = a - b + c
   Lin one = lconst(c);
   return ladd(r, &a, 1, &b, -1) && ladd(r, r, 1, &one, 1);
+}
+
+// The least value a linear form can take, from the bounds of its atoms (-INF: not known).
+static i64 llb(const Lin *l) {
+  i64 s = l->c, t;
+  for (int i = 0; i < l->n; i++) {
+    i64 b = l->k[i] > 0 ? terms[l->at[i]].lb : terms[l->at[i]].ub;
+    if (b == INF || mulov(b, l->k[i], &t) || addov(s, t, &s)) return -INF;
+  }
+  return s;
 }
 
 static i64 lub(const Lin *l) {
@@ -189,7 +204,7 @@ static int atom_of(Lin l) {
 }
 static int op_term(int op, Type *t, int a, int b, int c, int n) {
   int args[3] = {a, b, c};
-  return term(A_OP, (u64)op, NULL, n, args, NULL, type_ub(t));
+  return term(A_OP, (u64)op, ty_strip(t), n, args, NULL, type_ub(t));
 }
 
 static Lin size_of(int a) {
@@ -285,7 +300,8 @@ static bool refute(int n) {
     for (int p = 0; p < np; p++)
       for (int q = 0; q < nn; q++) {
         Lin t;
-        if (!ladd(&t, &r[ip[p]], kn[q], &r[in[q]], kp[p])) continue;
+        i64 g0 = gcd(kn[q], kp[p]);
+        if (!ladd(&t, &r[ip[p]], kn[q] / g0, &r[in[q]], kp[p] / g0)) continue;
         i64 g = 0;
         for (int j = 0; j < t.n; j++) g = gcd(g, t.k[j]);
         if (g > 1) { // whole numbers: the constant can be rounded down
@@ -314,12 +330,12 @@ static int gather(const Lin *seed, int n) {
   now++;
   int atoms[64], na = 0, done = 0;
   for (int j = 0; j < seed->n; j++) atoms[na++] = seed->at[j];
-  for (int round = 0; round < 4; round++)
+  for (int round = 0; round < 6; round++)
     for (int stop = na; done < stop && n < 100; done++) {
       int a = atoms[done];
       Term *t = &terms[a];
       Lin x = latom(a), top = lconst(t->ub);
-      rows[0][n++] = x;
+      rows[0][n] = x, rows[0][n++].c = -t->lb;
       if (t->ub != INF && ladd(&rows[0][n], &top, 1, &x, -1)) n++;
       for (int d = 0, h = t->head; (d < t->ndef || h) && n < 100;) {
         Lin *l;
@@ -363,6 +379,16 @@ static bool unreachable(void) {
   return false;
 }
 
+// x is a - b cut off at zero (Nat subtraction): once it is known to be at least 1, it is a - b.
+static void exact_sub(Lin x) {
+  if (x.n != 1 || x.k[0] != 1 || x.c) return;
+  Term *t = &terms[x.at[0]];
+  Lin r;
+  if (t->kind == A_OP && t->num == OP_SUB && t->ptr == ty_nat && t->nargs == 2 && prove_le(lconst(1), x, 0) &&
+      lsub(&r, lin_of(pool[t->args]), lin_of(pool[t->args + 1]), 0))
+    fact_le(x, r, 0);
+}
+
 // What a condition's being true (or false) says.
 static void assume(Lin v, bool truth) {
   if (!v.n) {
@@ -392,6 +418,7 @@ static void assume(Lin v, bool truth) {
   else if (op == OP_EQ) fact_le(a, b, 0), fact_le(b, a, 0);
   else if (op == OP_NE && !b.n && !b.c) fact_le(lconst(1), a, 0); // nothing here is below zero
   else if (op == OP_NE && !a.n && !a.c) fact_le(lconst(1), b, 0);
+  if (op) exact_sub(a), exact_sub(b);
 }
 
 // --------------------------------------------------------------- contracts
@@ -406,7 +433,7 @@ typedef struct {
   int n, slot[3]; // LO, HI: an array's size is at least (at most) c, c set by the sizes met
   i64 k[3], c;
   bool live, set;
-  int level;
+  int level, tries;
 } Claim;
 struct Contract {
   Claim *pre, *post; // slots: the parameters in order, then the result
@@ -452,7 +479,9 @@ static void claims_check(Claim *cs, int n, Lin *m, int *ver) {
         break;
       }
       if (claim_row(c, m, &row) && prove(row)) break;
-      bool unset = (c->kind == K_LO || c->kind == K_HI) && !c->set;
+      bool sized = c->kind == K_LO || c->kind == K_HI;
+      if (strict && sized && c->set && !c->tries++) c->set = false; // found while less was known: once more
+      bool unset = sized && !c->set;
       if (!strict && !unset) break; // while bounds are still being found, nothing is given up
       if (c->kind == K_LADDER && c->level < 4) c->c = ladder[++c->level];
       else if (unset) { // the best bound that can be shown of this size, by halving
@@ -475,10 +504,23 @@ static void claims_check(Claim *cs, int n, Lin *m, int *ver) {
     }
   }
 }
+// While sizes are being found only the size bounds are assumed: the relations, all guessed at once,
+// contradict each other, and from a contradiction anything follows.
 static void claims_assume(Claim *cs, int n, Lin *m) {
   Lin row;
-  for (int i = 0; i < n; i++)
-    if (claim_row(&cs[i], m, &row)) fact(row);
+  for (int i = 0; i < n; i++) {
+    Claim *c = &cs[i];
+    bool sized = c->kind == K_LO || c->kind == K_HI;
+    if (!(strict || sized) || !claim_row(c, m, &row)) continue;
+    Lin v = m[c->slot[0]];
+    if (c->n != 1 || v.n != 1 || v.k[0] != 1 || v.c) {
+      fact(row);
+      continue;
+    }
+    Term *t = &terms[v.at[0]]; // a bound of the value itself, which then holds wherever the value goes
+    if (c->kind == K_LO && c->c > t->lb) t->lb = c->c;
+    if (c->kind != K_LO && c->c < t->ub) t->ub = c->c;
+  }
 }
 // What every value of a structure keeps true of one of its fields: an array's size between two
 // bounds, a number below one. Held to wherever such a value is made; relied on wherever a field is read.
@@ -587,6 +629,8 @@ typedef struct {
   Var *v, *u;
   Lin base;
   bool live, exits;
+  bool konst; // v <= base.c, a constant; raised once to what the body leaves, then given up
+  int raised;
 } Cand;
 typedef struct Loop {
   Expr *e;
@@ -606,8 +650,13 @@ static bool cand_row(Cand *c, Lin *row) {
 // At the end of a turn of the loop: the guesses that do not hold here are dropped.
 static void turn_end(Loop *l) {
   for (int i = 0; i < l->ncands; i++) {
+    Cand *c = &l->cands[i];
     Lin row;
-    if (l->cands[i].live && !(cand_row(&l->cands[i], &row) && prove(row))) l->cands[i].live = false, l->dropped = true;
+    if (!c->live || (cand_row(c, &row) && prove(row))) continue;
+    i64 u = lub(&cur[c->v->id]);
+    if (c->konst && !c->raised++ && u != INF && u > c->base.c) c->base.c = u;
+    else c->live = false;
+    l->dropped = true;
   }
 }
 
@@ -641,7 +690,8 @@ static void keep(int x, Kept *f) {
   Lin size = size_of(x), lo;
   if (size.n != 1 || !created) return;
   if (f->c[1].live && f->c[1].set) terms[size.at[0]].ub = f->c[1].c;
-  if (f->c[0].live && f->c[0].set && lsub(&lo, size, lconst(f->c[0].c), 0)) def(size.at[0], lo);
+  if (f->c[0].live && f->c[0].set && f->c[0].c > terms[size.at[0]].lb) terms[size.at[0]].lb = f->c[0].c;
+  (void)lo;
 }
 
 static Lin proj(int a, int field, int tag, Type *t, Type *of) {
@@ -677,6 +727,22 @@ static bool irrefutable(Pat *p) {
   return true;
 }
 
+// Whether r <= max, tried first against smaller bounds: a large constant times the multipliers the
+// elimination makes leaves 64 bits, and the step is then lost.
+static bool below(Lin r, i64 max) {
+  if (lub(&r) <= max) return true;
+  return (max > 1ll << 32 && prove_le(r, lconst(1ll << 32), 0)) || (max > 1ll << 47 && prove_le(r, lconst(1ll << 47), 0)) ||
+         prove_le(r, lconst(max), 0);
+}
+// A bound of a value: its atoms' bounds, or the first of `steps` the facts show (INF: none).
+static i64 bound(Lin v, const i64 *steps, int n) {
+  i64 u = lub(&v);
+  for (int i = 0; u == INF && i < n; i++)
+    if (prove_le(v, lconst(steps[i]), 0)) u = steps[i];
+  return u;
+}
+static const i64 sizes[] = {255, 65535, 0xffffffffll, 1ll << 48}, counts[] = {7, 15, 31, 47, 61};
+
 // An operation on numbers; `e` is checked where the operation is on Nat and can leave 64 bits.
 static Lin arith(Expr *e, int op, Lin a, Lin b) {
   Type *t = ty_strip(e->type);
@@ -689,11 +755,11 @@ static Lin arith(Expr *e, int op, Lin a, Lin b) {
   if (op == OP_SHR && k >= 0) op = OP_DIV, b = lconst(1ll << k);
   if (op == OP_ADD || (op == OP_MUL && (!a.n || !b.n))) {
     bool ok = op == OP_ADD ? ladd(&r, &a, 1, &b, 1) : !a.n ? ladd(&r, &b, a.c, &b, 0) : ladd(&r, &a, b.c, &a, 0);
-    bool fits = ok && (lub(&r) <= max || (nat && prove_le(r, lconst(max), 0)));
+    bool fits = ok && (lub(&r) <= max || (nat && below(r, max)));
     if (nat) mark(e, fits);
     if (ok && (nat || fits)) return r; // an operation on Nat that goes on did not wrap
   } else if (op == OP_MUL || op == OP_SHL) {
-    i64 ua = lub(&a), ub = lub(&b), u = INF;
+    i64 ua = nat ? bound(a, sizes, 4) : lub(&a), ub = !nat ? lub(&b) : op == OP_MUL ? bound(b, sizes, 4) : bound(b, counts, 5), u = INF;
     bool fits = ua != INF && (op == OP_MUL ? ub != INF && !mulov(ua, ub, &u) : ub < 62 && !mulov(ua, 1ll << ub, &u)) && u <= max;
     if (nat) mark(e, fits);
     int x = op_term(op, t, atom_of(a), atom_of(b), 0, 2);
@@ -842,46 +908,65 @@ static bool run_op(Expr *e, Lin *out) {
   }
 }
 
+// The values of the variables `vs` (those a piece of code can assign), set aside and put back.
+static Lin *save_some(Var **vs, int n) {
+  Lin *m = alloc(n + 1);
+  for (int i = 0; i < n; i++) m[i] = cur[vs[i]->id];
+  return m;
+}
+static void restore_some(Var **vs, int n, Lin *m) {
+  for (int i = 0; i < n; i++) cur[vs[i]->id] = m[i];
+}
+
 static bool run_if(Expr *e, Lin *out) {
   Lin c, vb = lconst(0), vc = lconst(0);
   if (!run(e->a, &c)) return false;
   int f0 = nfacts, a0 = asp, nt, ne;
-  Lin *m0 = save();
+  Var **vs = scan_start(NULL); // only what the branches assign can differ after them
+  scan(e->b, 0), scan(e->c, 0);
+  int nv = scan_n;
+  Lin *m0 = save_some(vs, nv);
   assume(c, true);
   if (!run(e->b, &vb)) { // only the other branch goes on
-    pop(f0), restore(m0), asp = a0;
+    pop(f0), restore_some(vs, nv, m0), asp = a0;
     assume(c, false);
     return e->c ? run(e->c, out) : true;
   }
-  Lin *st = segment(f0, &nt), *mt = save();
-  pop(f0), restore(m0);
+  Lin *st = segment(f0, &nt), *mt = save_some(vs, nv);
+  pop(f0), restore_some(vs, nv, m0);
   assume(c, false);
   if (e->c && !run(e->c, &vc)) {
-    pop(f0), again(st, nt), restore(mt), asp = a0;
+    pop(f0), again(st, nt), restore_some(vs, nv, mt), asp = a0;
     *out = vb;
     return true;
   }
-  Lin *se = segment(f0, &ne), *me = save();
+  Lin *se = segment(f0, &ne), *me = save_some(vs, nv);
   pop(f0);
   // Where the branches left a variable with two values it gets a new one, of which is known what
   // each branch knew of its own value against the other's.
   Type *rt = ty_strip(e->type);
-  int nd = 0, *ids = (int *)alloc(nfv / 16 + 2);
-  Lin *xs = alloc(2 * nfv + 2), *js = alloc(nfv + 1);
-  bool *known = (bool *)alloc(nfv / 4 + 2);
-  for (int i = -1; i < nfv; i++) {
+  int nd = 0;
+  Lin *xs = alloc(2 * nv + 2), *js = alloc(nv + 1);
+  bool *known = (bool *)alloc(nv / 4 + 2);
+  for (int i = -1; i < nv; i++) {
     Lin x = i < 0 ? vb : mt[i], y = i < 0 ? vc : me[i];
-    Type *ty = i < 0 ? rt : fvars[i]->type;
+    Type *ty = i < 0 ? rt : vs[i]->type;
+    Lin *to = i < 0 ? out : &cur[vs[i]->id];
     if (leq(&x, &y)) {
-      if (i < 0) *out = x;
-      else cur[i] = x;
+      *to = x;
       continue;
     }
     Lin j = latom(i < 0 && rt->kind == K_BOOL ? term(A_ITE, 0, NULL, 3, (int[]){atom_of(c), atom_of(x), atom_of(y)}, NULL, 1) : fresh(ty));
-    if (i < 0) *out = j;
-    else cur[i] = j;
+    *to = j;
     if (!measure(ty, x, &xs[2 * nd]) || !measure(ty, y, &xs[2 * nd + 1]) || !measure(ty, j, &js[nd])) continue;
-    ids[nd++] = i;
+    Lin *mx = &xs[2 * nd], *my = &xs[2 * nd + 1], mj = js[nd];
+    if (!(i < 0 && rt->kind == K_BOOL) && mj.n == 1 && mj.k[0] == 1 && !mj.c) { // it lies within what either branch gave
+      Term *t = &terms[mj.at[0]];
+      i64 hi = lub(mx) > lub(my) ? lub(mx) : lub(my), lo = llb(mx) < llb(my) ? llb(mx) : llb(my);
+      if (hi < t->ub) t->ub = hi;
+      if (lo > t->lb) t->lb = lo;
+    }
+    nd++;
   }
   for (int side = 0; side < 2 && nd; side++) {
     again(side ? se : st, side ? ne : nt);
@@ -907,11 +992,12 @@ static bool run_loop(Expr *e) {
   scan(e->a, 0), scan(e->b, 0), scan(e->c, 0);
   int nv = scan_n, nc = 0, nums[6], nn = 0;
   bool breaks = scan_brk;
-  Cand *cands = (Cand *)alloc((int)((unsigned long)(2 * nv + 32) * sizeof(Cand) / sizeof(Lin)) + 1);
+  Cand *cands = (Cand *)alloc((int)((unsigned long)(3 * nv + 32) * sizeof(Cand) / sizeof(Lin)) + 1);
   for (int i = 0; i < nv; i++) {
     Lin base;
     if (!measure(vars[i]->type, cur[vars[i]->id], &base)) continue;
-    for (int k = 0; k < 2; k++) cands[nc++] = (Cand){k, vars[i], NULL, base, true, true};
+    for (int k = 0; k < 2; k++) cands[nc++] = (Cand){k, vars[i], NULL, base, true, true, false, 0};
+    if (!is_arr(vars[i]->type) && lub(&base) != INF) cands[nc++] = (Cand){1, vars[i], NULL, lconst(lub(&base)), true, true, true, 0};
     if (nn < 6) nums[nn++] = i;
   }
   for (int i = 0; i < nn; i++)
@@ -919,7 +1005,7 @@ static bool run_loop(Expr *e) {
       Lin base, other;
       measure(vars[nums[i]]->type, cur[vars[nums[i]]->id], &base), measure(vars[nums[j]]->type, cur[vars[nums[j]]->id], &other);
       if (!ladd(&base, &base, 1, &other, -1)) continue;
-      for (int k = 0; k < 2; k++) cands[nc++] = (Cand){k, vars[nums[i]], vars[nums[j]], base, true, true};
+      for (int k = 0; k < 2; k++) cands[nc++] = (Cand){k, vars[nums[i]], vars[nums[j]], base, true, true, false, 0};
     }
   Loop l = {e, cands, nc, false, false, false, loop};
   Lin *m0 = save(), *mh = NULL, c, x;
@@ -929,8 +1015,17 @@ static bool run_loop(Expr *e) {
     recording = l.last && rec;
     restore(m0), pop(f0);
     for (int i = 0; i < nv; i++) cur[vars[i]->id] = latom(fresh(vars[i]->type));
-    for (int i = 0; i < nc; i++)
-      if (cands[i].live && cand_row(&cands[i], &x)) fact(x);
+    for (int i = 0; i < nc; i++) {
+      Cand *cd = &cands[i];
+      Lin mv;
+      if (!cd->live || !measure(cd->v->type, cur[cd->v->id], &mv)) continue;
+      bool plain = mv.n == 1 && mv.k[0] == 1 && !mv.c && !cd->u;
+      Term *t = &terms[plain ? mv.at[0] : 0];
+      // what the value was before the loop bounds it in every turn, without a chain of facts back there
+      if (plain && cd->kind == 0 && llb(&cd->base) > t->lb) t->lb = llb(&cd->base);
+      if (plain && cd->kind == 1 && lub(&cd->base) < t->ub) t->ub = lub(&cd->base);
+      if (!cd->konst && cand_row(cd, &x)) fact(x);
+    }
     mh = save(), fh = nfacts;
     l.dropped = false;
     loop = &l;
@@ -1200,7 +1295,10 @@ static void contract(Func *f) {
 #define POST(...) if (c->npost < 32) c->post[c->npost++] = (Claim){__VA_ARGS__, .live = true}
   for (int i = 0; i < np; i++) {
     Type *t = ty_strip(f->ptypes[i]);
-    if (is_arr(t)) PRE(K_LO, 1, {i}, {1});
+    if (is_arr(t)) {
+      PRE(K_LO, 1, {i}, {1});
+      PRE(K_HI, 1, {i}, {-1});
+    }
     if (!ty_is_int(t)) continue;
     if (type_ub(t) == INF) PRE(K_LADDER, 1, {i}, {-1}, ladder[0]);
     for (int j = 0; j < np; j++) {
@@ -1229,8 +1327,24 @@ static void contract(Func *f) {
   if (f->name == intern("main") || str_starts(f->name, "Rt.")) c->npre = 0;
 }
 
+// The functions code can still reach once inlining is done: from main, the runtime and the constants.
+static void reach(Expr *e) {
+  if (!e) return;
+  if (e->fn && !e->fn->reached) {
+    e->fn->reached = true;
+    reach(e->fn->body);
+  }
+  reach(e->a), reach(e->b), reach(e->c);
+  for (int i = 0; i < e->nargs; i++) reach(e->args[i]);
+  for (int i = 0; i < e->narms; i++) reach(e->arms[i].body);
+}
+
 void prove_program(void) {
   arena = xalloc((u64)(1 << 21) * sizeof(Lin));
+  for (int i = 0; i < nwork; i++)
+    if (!work[i]->reached && (work[i]->name == intern("main") || str_starts(work[i]->name, "Rt.")))
+      work[i]->reached = true, reach(work[i]->body);
+  for (int i = 0; i < ngwork; i++) reach(gwork[i]->init);
   GROW(terms, nterms, capterms);
   if (!opt_whole) { // each function by itself, once
     for (int i = 0; i < nwork; i++)
@@ -1273,7 +1387,7 @@ void prove_program(void) {
     buf_fmt(&b, "leanc: prover: %d walks of %d functions in %d rounds\n", nwalks, nwork, nrounds);
     plat_write(2, b.p, b.len);
   }
-  for (int i = 0; i < nwork; i++)
-    if (work[i]->body) tally(work[i]->body, work[i]->name, work[i]->node ? work[i]->node->file : "");
+  for (int i = 0; i < nwork; i++) // a function every use of which was inlined has no code that runs
+    if (work[i]->body && work[i]->reached) tally(work[i]->body, work[i]->name, work[i]->node ? work[i]->node->file : "");
   for (int i = 0; i < ngwork; i++) tally(gwork[i]->init, gwork[i]->name, gwork[i]->node ? gwork[i]->node->file : "");
 }

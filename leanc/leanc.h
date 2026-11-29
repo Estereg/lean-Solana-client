@@ -402,6 +402,7 @@ struct Func {
   int nvars;
   int label;      // code label
   struct Contract *contract; // what holds between it and its callers (prove.c)
+  bool reached;   // called from somewhere after inlining (prove.c): its checks can matter
   Func *next;
 };
 
