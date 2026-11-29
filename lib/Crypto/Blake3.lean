@@ -35,29 +35,28 @@ def chunkEnd : UInt32 := 2
 def parent : UInt32 := 4
 def root : UInt32 := 8
 
-/-- Which message word each step of each of the seven rounds uses: the
-identity for the first round, then the same permutation applied again and
-again. -/
-def schedule : ByteArray := Id.run do
-  let permutation : Array Nat := #[2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
-  let mut out := Fast.zeroed 112 112
-  for i in [0:16] do
-    out := out.set! i i.toUInt8
-  for r in [1:7] do
-    for i in [0:16] do
-      out := out.set! (r * 16 + i) out[(r - 1) * 16 + permutation[i]! % 16]!
-  return out
-
 @[inline] def rotr (x : UInt32) (n : UInt32) : UInt32 := (x >>> n) ||| (x <<< (32 - n))
 
 /-- The compression function. `cv` is the chaining value, the block is the 64 bytes of `b` at `off`
 (zeros for what lies past the end), `counter` the chunk number or the output block number.
 Returns all 16 words of output; the first 8 are the new chaining value. -/
-def compress (cv : Cv) (b : ByteArray) (off : Nat) (counter : UInt64) (blockLen flags : UInt32) : Array UInt32 := Id.run do
-  let s := schedule
-  let mut m : Array UInt32 := Array.emptyWithCapacity 16
-  for i in [0:16] do
-    m := m.push (Fast.le32 b (off + 4 * i)).toUInt32
+def compress (cv : Cv) (b : ByteArray) (off : Nat) (counter : UInt64) (blockLen flags : UInt32) : Vector UInt32 16 := Id.run do
+  let mut m0 := (Fast.le32 b off).toUInt32
+  let mut m1 := (Fast.le32 b (off + 4)).toUInt32
+  let mut m2 := (Fast.le32 b (off + 8)).toUInt32
+  let mut m3 := (Fast.le32 b (off + 12)).toUInt32
+  let mut m4 := (Fast.le32 b (off + 16)).toUInt32
+  let mut m5 := (Fast.le32 b (off + 20)).toUInt32
+  let mut m6 := (Fast.le32 b (off + 24)).toUInt32
+  let mut m7 := (Fast.le32 b (off + 28)).toUInt32
+  let mut m8 := (Fast.le32 b (off + 32)).toUInt32
+  let mut m9 := (Fast.le32 b (off + 36)).toUInt32
+  let mut m10 := (Fast.le32 b (off + 40)).toUInt32
+  let mut m11 := (Fast.le32 b (off + 44)).toUInt32
+  let mut m12 := (Fast.le32 b (off + 48)).toUInt32
+  let mut m13 := (Fast.le32 b (off + 52)).toUInt32
+  let mut m14 := (Fast.le32 b (off + 56)).toUInt32
+  let mut m15 := (Fast.le32 b (off + 60)).toUInt32
   let mut v0 := cv.w0
   let mut v1 := cv.w1
   let mut v2 := cv.w2
@@ -74,79 +73,97 @@ def compress (cv : Cv) (b : ByteArray) (off : Nat) (counter : UInt64) (blockLen 
   let mut v13 := (counter >>> 32).toUInt32
   let mut v14 := blockLen
   let mut v15 := flags
-  for r in [0:7] do
-    let at_ := r * 16
-    v0 := v0 + v4 + m[(s[at_ + 0]! &&& 15).toNat]!
+  for _ in [0:7] do
+    v0 := v0 + v4 + m0
     v12 := rotr (v12 ^^^ v0) 16
     v8 := v8 + v12
     v4 := rotr (v4 ^^^ v8) 12
-    v0 := v0 + v4 + m[(s[at_ + 1]! &&& 15).toNat]!
+    v0 := v0 + v4 + m1
     v12 := rotr (v12 ^^^ v0) 8
     v8 := v8 + v12
     v4 := rotr (v4 ^^^ v8) 7
-    v1 := v1 + v5 + m[(s[at_ + 2]! &&& 15).toNat]!
+    v1 := v1 + v5 + m2
     v13 := rotr (v13 ^^^ v1) 16
     v9 := v9 + v13
     v5 := rotr (v5 ^^^ v9) 12
-    v1 := v1 + v5 + m[(s[at_ + 3]! &&& 15).toNat]!
+    v1 := v1 + v5 + m3
     v13 := rotr (v13 ^^^ v1) 8
     v9 := v9 + v13
     v5 := rotr (v5 ^^^ v9) 7
-    v2 := v2 + v6 + m[(s[at_ + 4]! &&& 15).toNat]!
+    v2 := v2 + v6 + m4
     v14 := rotr (v14 ^^^ v2) 16
     v10 := v10 + v14
     v6 := rotr (v6 ^^^ v10) 12
-    v2 := v2 + v6 + m[(s[at_ + 5]! &&& 15).toNat]!
+    v2 := v2 + v6 + m5
     v14 := rotr (v14 ^^^ v2) 8
     v10 := v10 + v14
     v6 := rotr (v6 ^^^ v10) 7
-    v3 := v3 + v7 + m[(s[at_ + 6]! &&& 15).toNat]!
+    v3 := v3 + v7 + m6
     v15 := rotr (v15 ^^^ v3) 16
     v11 := v11 + v15
     v7 := rotr (v7 ^^^ v11) 12
-    v3 := v3 + v7 + m[(s[at_ + 7]! &&& 15).toNat]!
+    v3 := v3 + v7 + m7
     v15 := rotr (v15 ^^^ v3) 8
     v11 := v11 + v15
     v7 := rotr (v7 ^^^ v11) 7
-    v0 := v0 + v5 + m[(s[at_ + 8]! &&& 15).toNat]!
+    v0 := v0 + v5 + m8
     v15 := rotr (v15 ^^^ v0) 16
     v10 := v10 + v15
     v5 := rotr (v5 ^^^ v10) 12
-    v0 := v0 + v5 + m[(s[at_ + 9]! &&& 15).toNat]!
+    v0 := v0 + v5 + m9
     v15 := rotr (v15 ^^^ v0) 8
     v10 := v10 + v15
     v5 := rotr (v5 ^^^ v10) 7
-    v1 := v1 + v6 + m[(s[at_ + 10]! &&& 15).toNat]!
+    v1 := v1 + v6 + m10
     v12 := rotr (v12 ^^^ v1) 16
     v11 := v11 + v12
     v6 := rotr (v6 ^^^ v11) 12
-    v1 := v1 + v6 + m[(s[at_ + 11]! &&& 15).toNat]!
+    v1 := v1 + v6 + m11
     v12 := rotr (v12 ^^^ v1) 8
     v11 := v11 + v12
     v6 := rotr (v6 ^^^ v11) 7
-    v2 := v2 + v7 + m[(s[at_ + 12]! &&& 15).toNat]!
+    v2 := v2 + v7 + m12
     v13 := rotr (v13 ^^^ v2) 16
     v8 := v8 + v13
     v7 := rotr (v7 ^^^ v8) 12
-    v2 := v2 + v7 + m[(s[at_ + 13]! &&& 15).toNat]!
+    v2 := v2 + v7 + m13
     v13 := rotr (v13 ^^^ v2) 8
     v8 := v8 + v13
     v7 := rotr (v7 ^^^ v8) 7
-    v3 := v3 + v4 + m[(s[at_ + 14]! &&& 15).toNat]!
+    v3 := v3 + v4 + m14
     v14 := rotr (v14 ^^^ v3) 16
     v9 := v9 + v14
     v4 := rotr (v4 ^^^ v9) 12
-    v3 := v3 + v4 + m[(s[at_ + 15]! &&& 15).toNat]!
+    v3 := v3 + v4 + m15
     v14 := rotr (v14 ^^^ v3) 8
     v9 := v9 + v14
     v4 := rotr (v4 ^^^ v9) 7
-  return #[v0 ^^^ v8, v1 ^^^ v9, v2 ^^^ v10, v3 ^^^ v11, v4 ^^^ v12, v5 ^^^ v13, v6 ^^^ v14, v7 ^^^ v15,
+    -- the message words move for the next round: word i takes word [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8][i]
+    let t0 := m0
+    m0 := m2
+    m2 := m3
+    m3 := m10
+    m10 := m12
+    m12 := m9
+    m9 := m11
+    m11 := m5
+    m5 := t0
+    let t1 := m1
+    m1 := m6
+    m6 := m4
+    m4 := m7
+    m7 := m13
+    m13 := m14
+    m14 := m15
+    m15 := m8
+    m8 := t1
+  return #v[v0 ^^^ v8, v1 ^^^ v9, v2 ^^^ v10, v3 ^^^ v11, v4 ^^^ v12, v5 ^^^ v13, v6 ^^^ v14, v7 ^^^ v15,
     v8 ^^^ cv.w0, v9 ^^^ cv.w1, v10 ^^^ cv.w2, v11 ^^^ cv.w3, v12 ^^^ cv.w4, v13 ^^^ cv.w5, v14 ^^^ cv.w6, v15 ^^^ cv.w7]
 
 /-- The chaining value a compression leaves: the first eight words of its output. -/
 def chain (cv : Cv) (b : ByteArray) (off : Nat) (counter : UInt64) (blockLen flags : UInt32) : Cv :=
   let w := compress cv b off counter blockLen flags
-  ⟨w[0]!, w[1]!, w[2]!, w[3]!, w[4]!, w[5]!, w[6]!, w[7]!⟩
+  ⟨w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]⟩
 
 /-- A compression that has not been done yet: the root's can be repeated for more output. `block` is
 its block, 64 bytes or fewer (zeros are understood after them). -/
@@ -188,17 +205,21 @@ def grow (stack0 : Array Cv) (value0 : Cv) (number : Nat) : Array Cv := Id.run d
   let mut value := value0
   let mut done := number + 1
   -- (the stack holds a value for every set bit of `done` below the lowest: it is asked, so that this is seen)
-  while done % 2 == 0 && stack.size > 0 do
-    value := (join stack[stack.size - 1]! value).value
-    stack := stack.pop
-    done := done / 2
+  while done % 2 == 0 do
+    if h : 0 < stack.size then
+      value := (join stack[stack.size - 1] value).value
+      stack := stack.pop
+      done := done / 2
+    else
+      break
   return stack.push value
 
 /-- The root: the last chunk's node, joined with the subtrees before it. -/
 def rootOf (stack : Array Cv) (last : Node) : Node := Id.run do
   let mut node := last
-  for k in [0:stack.size] do
-    node := join stack[stack.size - 1 - k]! node.value
+  for h : k in [0:stack.size] do
+    have : k < stack.size := h.upper
+    node := join stack[stack.size - 1 - k] node.value
   return node
 
 -- ---------------------------------------------------------------- sixteen at once
@@ -435,8 +456,9 @@ def block (f0 : ByteArray) (pieces : Array Piece) (first k : Nat) : ByteArray :=
   -- block `k` of every chunk, one to a register, then turned into sixteen registers of message words
   -- (a block that is not all there is left out: none is asked for), and every chunk's number, for
   -- registers 12 and 13
-  for j in [0:min 16 (pieces.size - first)] do
-    let p := pieces[first + j]!
+  for h : j in [0:min 16 (pieces.size - first)] do
+    have : j < min 16 (pieces.size - first) := h.upper
+    let p := pieces[first + j]
     if p.off + 64 * k + 64 <= p.data.size then
       f := p.data.copySlice (p.off + 64 * k) f (64 * (40 + j)) 64
     let counter := (p.off / 1024).toUInt64
@@ -530,8 +552,9 @@ def rootNodesWide (inputs : Array ByteArray) : Array Node := Id.run do
   let mut f := Wide.template
   -- 1. every whole chunk (all of an input's chunks but its last) of every input
   let mut pieces : Array Wide.Piece := Array.emptyWithCapacity 64
-  for n in [0:inputs.size] do
-    let b := inputs[n]!
+  for h : n in [0:inputs.size] do
+    have : n < inputs.size := h.upper
+    let b := inputs[n]
     for c in [0:(b.size - 1) / 1024] do
       pieces := pieces.push ⟨b, c * 1024, n⟩
   let mut values : Array Cv := Array.emptyWithCapacity pieces.size
@@ -543,11 +566,12 @@ def rootNodesWide (inputs : Array ByteArray) : Array Node := Id.run do
       values := values.push (Wide.value f j)
     done := done + together
   -- 2. the last chunk of every input: its blocks but the last, those with the same number of them together
-  let mut before : Array Cv := Array.replicate inputs.size iv
+  let mut before : Vector Cv inputs.size := Vector.replicate inputs.size iv
   for blocks in [1:16] do
     let mut lasts : Array Wide.Piece := Array.emptyWithCapacity 16
-    for n in [0:inputs.size] do
-      let b := inputs[n]!
+    for h : n in [0:inputs.size] do
+      have : n < inputs.size := h.upper
+      let b := inputs[n]
       let start := (b.size - 1) / 1024 * 1024
       if (b.size - start - 1) / 64 == blocks then
         lasts := lasts.push ⟨b, start, n⟩
@@ -555,28 +579,30 @@ def rootNodesWide (inputs : Array ByteArray) : Array Node := Id.run do
     while at_ < lasts.size do
       let together := min 16 (lasts.size - at_)
       f := Wide.chunksOf f lasts at_ blocks
-      for j in [0:together] do
-        let n := lasts[at_ + j]!.input
-        if n < before.size then
-          before := before.set! n (Wide.value f j)
+      for h : j in [0:together] do
+        have : j < together := h.upper
+        let n := lasts[at_ + j].input
+        if h : n < inputs.size then
+          before := before.set n (Wide.value f j)
       at_ := at_ + together
   -- 3. each input's tree, from its chunks' values
   let mut roots : Array Node := Array.emptyWithCapacity inputs.size
   let mut left := values.size -- values not yet taken
-  for n in [0:inputs.size] do
-    let b := inputs[n]!
+  for h : n in [0:inputs.size] do
+    have : n < inputs.size := h.upper
+    let b := inputs[n]
     let whole := (b.size - 1) / 1024
     let mut stack : Array Cv := Array.emptyWithCapacity 54
     for c in [0:whole] do
       -- (there is one for every whole chunk: it is asked, so that this is seen)
       let at_ := values.size - left + c
-      if at_ < values.size then
-        stack := grow stack values[at_]! c
+      if h : at_ < values.size then
+        stack := grow stack values[at_] c
     left := left - whole
     let start := whole * 1024
     let led := (b.size - start - 1) / 64
     let o := start + 64 * led
-    roots := roots.push (rootOf stack ⟨before[n]!, b.extract o b.size, whole.toUInt64,
+    roots := roots.push (rootOf stack ⟨before[n], b.extract o b.size, whole.toUInt64,
       (b.size - o).toUInt32, (if led == 0 then chunkStart else 0) ||| chunkEnd⟩)
   return roots
 
@@ -590,7 +616,7 @@ def rootNodes (inputs : Array ByteArray) (wide : Bool) : Array Node := Id.run do
   return roots
 
 /-- The 16 words of output block number `k` of a root node. -/
-@[inline] def Node.output (n : Node) (k : UInt64) : Array UInt32 :=
+@[inline] def Node.output (n : Node) (k : UInt64) : Vector UInt32 16 :=
   compress n.cv n.block 0 k n.blockLen (n.flags ||| root)
 
 /-- `length` bytes of output. -/

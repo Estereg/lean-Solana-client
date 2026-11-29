@@ -8,7 +8,7 @@ namespace Sha512
 
 /-- Round constants: the first 64 bits of the fractional parts of the cube
 roots of the first 80 primes. -/
-def k : Array UInt64 := #[
+def k : Vector UInt64 80 := #v[
   0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
   0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
   0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
@@ -30,43 +30,56 @@ def k : Array UInt64 := #[
   0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
   0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817]
 
-def init : Array UInt64 := #[
+/-- The state: eight words. -/
+structure Words where
+  a : UInt64
+  b : UInt64
+  c : UInt64
+  d : UInt64
+  e : UInt64
+  f : UInt64
+  g : UInt64
+  h : UInt64
+
+def init : Words := ⟨
   0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
-  0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179]
+  0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179⟩
 
 @[inline] def rotr (x : UInt64) (n : UInt64) : UInt64 := (x >>> n) ||| (x <<< (64 - n))
 
-/-- Reads a big-endian 64-bit word at byte offset `j` (zero if it is not all there). -/
-def be64 (data : ByteArray) (j : Nat) : UInt64 :=
-  if j + 8 > data.size then 0 else
-  (data[j]!.toUInt64 <<< 56) ||| (data[j + 1]!.toUInt64 <<< 48) |||
-    (data[j + 2]!.toUInt64 <<< 40) ||| (data[j + 3]!.toUInt64 <<< 32) |||
-    (data[j + 4]!.toUInt64 <<< 24) ||| (data[j + 5]!.toUInt64 <<< 16) |||
-    (data[j + 6]!.toUInt64 <<< 8) ||| data[j + 7]!.toUInt64
+/-- Reads the big-endian 64-bit word at byte offset `j`. -/
+@[inline] def be64 (data : ByteArray) (j : Nat) (h : j + 8 ≤ data.size) : UInt64 :=
+  (data[j].toUInt64 <<< 56) ||| (data[j + 1].toUInt64 <<< 48) |||
+    (data[j + 2].toUInt64 <<< 40) ||| (data[j + 3].toUInt64 <<< 32) |||
+    (data[j + 4].toUInt64 <<< 24) ||| (data[j + 5].toUInt64 <<< 16) |||
+    (data[j + 6].toUInt64 <<< 8) ||| data[j + 7].toUInt64
 
 /-- The compression function: folds the 128-byte block at `off` into state `h`. -/
-def compress (h : Array UInt64) (data : ByteArray) (off : Nat) : Array UInt64 := Id.run do
-  let mut w : Array UInt64 := Array.replicate 80 0
-  for i in [0:16] do
-    w := w.set! i (be64 data (off + i * 8))
-  for i in [16:80] do
-    let w15 := w[i - 15]!
-    let w2 := w[i - 2]!
+def compress (h : Words) (data : ByteArray) (off : Nat) (inside : off + 128 ≤ data.size) : Words := Id.run do
+  let mut w : Vector UInt64 80 := Vector.replicate 80 0
+  for hi : i in [0:16] do
+    have : i < 16 := hi.upper
+    w := w.set i (be64 data (off + i * 8) (by omega))
+  for hi : i in [16:80] do
+    have : i < 80 := hi.upper
+    let w15 := w[i - 15]
+    let w2 := w[i - 2]
     let s0 := rotr w15 1 ^^^ rotr w15 8 ^^^ (w15 >>> 7)
     let s1 := rotr w2 19 ^^^ rotr w2 61 ^^^ (w2 >>> 6)
-    w := w.set! i (w[i - 16]! + s0 + w[i - 7]! + s1)
-  let mut a := h[0]!
-  let mut b := h[1]!
-  let mut c := h[2]!
-  let mut d := h[3]!
-  let mut e := h[4]!
-  let mut f := h[5]!
-  let mut g := h[6]!
-  let mut hh := h[7]!
-  for i in [0:80] do
+    w := w.set i (w[i - 16] + s0 + w[i - 7] + s1)
+  let mut a := h.a
+  let mut b := h.b
+  let mut c := h.c
+  let mut d := h.d
+  let mut e := h.e
+  let mut f := h.f
+  let mut g := h.g
+  let mut hh := h.h
+  for hi : i in [0:80] do
+    have : i < 80 := hi.upper
     let s1 := rotr e 14 ^^^ rotr e 18 ^^^ rotr e 41
     let ch := (e &&& f) ^^^ (~~~e &&& g)
-    let t1 := hh + s1 + ch + k[i]! + w[i]!
+    let t1 := hh + s1 + ch + k[i] + w[i]
     let s0 := rotr a 28 ^^^ rotr a 34 ^^^ rotr a 39
     let maj := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
     let t2 := s0 + maj
@@ -78,33 +91,34 @@ def compress (h : Array UInt64) (data : ByteArray) (off : Nat) : Array UInt64 :=
     c := b
     b := a
     a := t1 + t2
-  return #[h[0]! + a, h[1]! + b, h[2]! + c, h[3]! + d, h[4]! + e, h[5]! + f, h[6]! + g, h[7]! + hh]
+  return ⟨h.a + a, h.b + b, h.c + c, h.d + d, h.e + e, h.f + f, h.g + g, h.h + hh⟩
+
+/-- `out` with the eight bytes of `v` after it, the most significant first. -/
+def pushBe64 (out : ByteArray) (v : UInt64) : ByteArray := Id.run do
+  let mut b := out
+  for j in [0:8] do
+    b := b.push (v >>> ((7 - j).toUInt64 * 8)).toUInt8
+  return b
 
 /-- SHA-512 of `data`: 64 bytes. -/
 def hash (data : ByteArray) : ByteArray := Id.run do
   let n := data.size
   let full := n / 128
   let mut h := init
-  for b in [0:full] do
-    h := compress h data (b * 128)
+  for hb : b in [0:full] do
+    have : b < full := hb.upper
+    h := compress h data (b * 128) (by omega)
   -- final block(s): remaining bytes, 0x80, zero padding, 128-bit big-endian bit length
   let mut tail := data.extract (full * 128) n
   tail := tail.push 0x80
   while tail.size % 128 != 112 do
     tail := tail.push 0
   -- the length field is 128 bits wide; its upper half is always zero here
-  for _ in [0:8] do
-    tail := tail.push 0
-  let bits : UInt64 := n.toUInt64 * 8
-  for i in [0:8] do
-    tail := tail.push (bits >>> ((7 - i).toUInt64 * 8)).toUInt8
-  for b in [0:tail.size / 128] do
-    h := compress h tail (b * 128)
-  let mut out := ByteArray.emptyWithCapacity 64
-  for i in [0:8] do
-    let v := h[i]!
-    for j in [0:8] do
-      out := out.push (v >>> ((7 - j).toUInt64 * 8)).toUInt8
-  return out
+  tail := pushBe64 (pushBe64 tail 0) (n.toUInt64 * 8)
+  for hb : b in [0:tail.size / 128] do
+    have : b < tail.size / 128 := hb.upper
+    h := compress h tail (b * 128) (by omega)
+  let out := ByteArray.emptyWithCapacity 64
+  return pushBe64 (pushBe64 (pushBe64 (pushBe64 (pushBe64 (pushBe64 (pushBe64 (pushBe64 out h.a) h.b) h.c) h.d) h.e) h.f) h.g) h.h
 
 end Sha512

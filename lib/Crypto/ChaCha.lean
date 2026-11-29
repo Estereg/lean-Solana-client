@@ -1,3 +1,5 @@
+import Fast
+
 /-!
 # ChaCha20, as a random number generator
 
@@ -11,26 +13,37 @@ namespace ChaCha
 
 @[inline] def rotl (x : UInt32) (n : UInt32) : UInt32 := (x <<< n) ||| (x >>> (32 - n))
 
-/-- The ChaCha20 block for a key of 8 words and a 64-bit block counter (the nonce is zero): 16 words. -/
-def block (key : Array UInt32) (counter : UInt64) : Array UInt32 := Id.run do
+/-- Word `i` of a key: four bytes, the least significant first (zero past the end). -/
+@[inline] def word (key : ByteArray) (i : Nat) : UInt32 := (Fast.le32 key (4 * i)).toUInt32
+
+/-- The ChaCha20 block for a key of 32 bytes and a 64-bit block counter (the nonce is zero): 16 words. -/
+def block (key : ByteArray) (counter : UInt64) : Vector UInt32 16 := Id.run do
   let c0 : UInt32 := 0x61707865
   let c1 : UInt32 := 0x3320646e
   let c2 : UInt32 := 0x79622d32
   let c3 : UInt32 := 0x6b206574
+  let k0 := word key 0
+  let k1 := word key 1
+  let k2 := word key 2
+  let k3 := word key 3
+  let k4 := word key 4
+  let k5 := word key 5
+  let k6 := word key 6
+  let k7 := word key 7
   let n0 := counter.toUInt32
   let n1 := (counter >>> 32).toUInt32
   let mut x0 := c0
   let mut x1 := c1
   let mut x2 := c2
   let mut x3 := c3
-  let mut x4 := key[0]!
-  let mut x5 := key[1]!
-  let mut x6 := key[2]!
-  let mut x7 := key[3]!
-  let mut x8 := key[4]!
-  let mut x9 := key[5]!
-  let mut x10 := key[6]!
-  let mut x11 := key[7]!
+  let mut x4 := k0
+  let mut x5 := k1
+  let mut x6 := k2
+  let mut x7 := k3
+  let mut x8 := k4
+  let mut x9 := k5
+  let mut x10 := k6
+  let mut x11 := k7
   let mut x12 := n0
   let mut x13 := n1
   let mut x14 : UInt32 := 0
@@ -102,29 +115,25 @@ def block (key : Array UInt32) (counter : UInt64) : Array UInt32 := Id.run do
     x14 := rotl (x14 ^^^ x3) 8
     x9 := x9 + x14
     x4 := rotl (x4 ^^^ x9) 7
-  return #[x0 + c0, x1 + c1, x2 + c2, x3 + c3, x4 + key[0]!, x5 + key[1]!, x6 + key[2]!, x7 + key[3]!,
-    x8 + key[4]!, x9 + key[5]!, x10 + key[6]!, x11 + key[7]!, x12 + n0, x13 + n1, x14, x15]
+  return #v[x0 + c0, x1 + c1, x2 + c2, x3 + c3, x4 + k0, x5 + k1, x6 + k2, x7 + k3,
+    x8 + k4, x9 + k5, x10 + k6, x11 + k7, x12 + n0, x13 + n1, x14, x15]
 
 /-- The generator: the key, the block being read, and how far into it. -/
 structure Rng where
-  key : Array UInt32
+  key : ByteArray
   counter : UInt64
-  words : Array UInt32
+  words : Vector UInt32 16
   index : Nat
 
 /-- A generator seeded with 32 bytes. -/
-def Rng.seeded (seed : ByteArray) : Rng := Id.run do
-  let mut key : Array UInt32 := Array.emptyWithCapacity 8
-  for i in [0:8] do
-    key := key.push (seed[4 * i]!.toUInt32 ||| (seed[4 * i + 1]!.toUInt32 <<< 8) ||| (seed[4 * i + 2]!.toUInt32 <<< 16) ||| (seed[4 * i + 3]!.toUInt32 <<< 24))
-  return ⟨key, 1, block key 0, 0⟩
+def Rng.seeded (seed : ByteArray) : Rng := ⟨seed, 1, block seed 0, 0⟩
 
 /-- The next 32 bits of the stream. -/
 def Rng.next32 (r : Rng) : UInt32 × Rng :=
-  if r.index < r.words.size then (r.words[r.index]!, { r with index := r.index + 1 })
+  if h : r.index < 16 then (r.words[r.index], { r with index := r.index + 1 })
   else
     let words := block r.key r.counter
-    (words[0]!, ⟨r.key, r.counter + 1, words, 1⟩)
+    (words[0], ⟨r.key, r.counter + 1, words, 1⟩)
 
 /-- The next 64 bits: two words of the stream, the first the low half. -/
 def Rng.next64 (r : Rng) : UInt64 × Rng :=

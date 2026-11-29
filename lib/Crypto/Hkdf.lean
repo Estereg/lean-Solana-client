@@ -1,4 +1,3 @@
-import Fast
 import Crypto.Sha256
 
 /-!
@@ -17,7 +16,7 @@ def padded (key : ByteArray) (pad : UInt8) : ByteArray := Id.run do
   let short := if key.size > 64 then Sha256.hash key else key
   let mut b := ByteArray.emptyWithCapacity 64
   for i in [0:64] do
-    b := b.push ((if i < short.size then short[i]! else 0) ^^^ pad)
+    b := b.push ((if h : i < short.size then short[i] else 0) ^^^ pad)
   return b
 
 /-- HMAC-SHA-256 of `message` under `key`: 32 bytes. -/
@@ -34,7 +33,7 @@ def expand (key info : ByteArray) (length : Nat) : ByteArray :=
 /-- The same as TLS 1.3 words it: the purpose is a label, prefixed "tls13 ", and a context. -/
 def expandLabel (key : ByteArray) (label : String) (context : ByteArray) (length : Nat) : ByteArray :=
   let name := "tls13 ".toUTF8 ++ label.toUTF8
-  expand key ((((Fast.push16 ByteArray.empty 0).set! 0 (length / 256).toUInt8).set! 1 (length % 256).toUInt8).push name.size.toUInt8
+  expand key (((ByteArray.empty.push (length / 256).toUInt8).push (length % 256).toUInt8).push name.size.toUInt8
     ++ name ++ (ByteArray.empty.push context.size.toUInt8) ++ context) length
 
 end Hkdf

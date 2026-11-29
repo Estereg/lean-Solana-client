@@ -41,27 +41,34 @@ def accountInput (lamports : UInt64) (data : ByteArray) (executable : Bool) (own
   return b ++ owner ++ pubkey
 
 /-- Adds to `sum` (or removes from it) the lattice hash of the input whose BLAKE3 root is `node`. With
-`wide`, the 32 blocks of output are made sixteen at a time. (A sum of fewer than 256 words is left as it is.) -/
+`wide`, the 32 blocks of output are made sixteen at a time. (A sum that is not 256 words is left as it is.) -/
 def mixNodeBy (sum : Array UInt64) (node : Blake3.Node) (remove wide : Bool) : Array UInt64 := Id.run do
-  if sum.size < 256 then
+  if h : sum.size = 256 then
+    let mut out : Vector UInt64 256 := ⟨sum, h⟩
+    if wide then
+      let mut f := Blake3.Wide.template
+      for h : half in [0:2] do
+        have : half < 2 := h.upper
+        f := Blake3.Wide.output f node (16 * half).toUInt64
+        for h : j in [0:128] do
+          have : j < 128 := h.upper
+          let lane := Fast.le64 f (1024 + 8 * j)
+          let at_ := 128 * half + j
+          have : at_ < 256 := by omega
+          out := out.set at_ (if remove then sub4 out[at_] lane else add4 out[at_] lane)
+      return out.toArray
+    for h : k in [0:32] do
+      have : k < 32 := h.upper
+      let w := node.output k.toUInt64
+      for h : j in [0:8] do
+        have : j < 8 := h.upper
+        let lane := w[2 * j].toUInt64 ||| (w[2 * j + 1].toUInt64 <<< 32)
+        let at_ := 8 * k + j
+        have : at_ < 256 := by omega
+        out := out.set at_ (if remove then sub4 out[at_] lane else add4 out[at_] lane)
+    return out.toArray
+  else
     return sum
-  let mut out := sum
-  if wide then
-    let mut f := Blake3.Wide.template
-    for half in [0:2] do
-      f := Blake3.Wide.output f node (16 * half).toUInt64
-      for j in [0:128] do
-        let lane := Fast.le64 f (1024 + 8 * j)
-        let at_ := 128 * half + j
-        out := out.set! at_ (if remove then sub4 out[at_]! lane else add4 out[at_]! lane)
-    return out
-  for k in [0:32] do
-    let w := node.output k.toUInt64
-    for j in [0:8] do
-      let lane := w[2 * j]!.toUInt64 ||| (w[2 * j + 1]!.toUInt64 <<< 32)
-      let at_ := 8 * k + j
-      out := out.set! at_ (if remove then sub4 out[at_]! lane else add4 out[at_]! lane)
-  return out
 
 def mixNode (sum : Array UInt64) (node : Blake3.Node) (remove : Bool) : Array UInt64 :=
   mixNodeBy sum node remove Fast.quick
@@ -75,13 +82,15 @@ def contribution (lamports : UInt64) (data : ByteArray) (executable : Bool) (own
 
 /-- Adds a `contribution` to the sum, or removes it. -/
 def addBytes (sum : Array UInt64) (c : ByteArray) (remove : Bool) : Array UInt64 := Id.run do
-  if c.size != 2048 || sum.size < 256 then
+  if h : c.size = 2048 ∧ sum.size = 256 then
+    let mut out : Vector UInt64 256 := ⟨sum, h.2⟩
+    for h : i in [0:256] do
+      have : i < 256 := h.upper
+      let lane := Fast.le64 c (8 * i)
+      out := out.set i (if remove then sub4 out[i] lane else add4 out[i] lane)
+    return out.toArray
+  else
     return sum
-  let mut out := sum
-  for i in [0:256] do
-    let lane := Fast.le64 c (8 * i)
-    out := out.set! i (if remove then sub4 out[i]! lane else add4 out[i]! lane)
-  return out
 
 /-- The sum as its 2048 bytes. -/
 def bytes (sum : Array UInt64) : ByteArray := Id.run do
@@ -215,12 +224,18 @@ def mixStored (sum : Array UInt64) (b : ByteArray) (lamports : UInt64) (data dat
   input := b.copySlice pubkey input input.size 32
   return mixNode sum (Blake3.rootNode input) remove
 
-/-- Adds one sum to another (or removes it). -/
+/-- Adds one sum to another (or removes it). (A sum that is not 256 words is left as it is.) -/
 def combine (a b : Array UInt64) (remove : Bool) : Array UInt64 := Id.run do
-  let mut out := a
-  for i in [0:256] do
-    out := out.set! i (if remove then sub4 a[i]! b[i]! else add4 a[i]! b[i]!)
-  return out
+  if h : a.size = 256 ∧ b.size = 256 then
+    let x : Vector UInt64 256 := ⟨a, h.1⟩
+    let y : Vector UInt64 256 := ⟨b, h.2⟩
+    let mut out := x
+    for h : i in [0:256] do
+      have : i < 256 := h.upper
+      out := out.set i (if remove then sub4 x[i] y[i] else add4 x[i] y[i])
+    return out.toArray
+  else
+    return a
 
 /-- The 32 bytes a snapshot is named after. -/
 def checksum (sum : Array UInt64) : ByteArray := Blake3.hash (bytes sum)
