@@ -604,7 +604,7 @@ static Node *parse_postfix(P *p) {
           next(p);
         } else {
           next(p);
-          while (peek(p)->kind == T_DOTID && !peek(p)->space_before) next(p);
+          while ((peek(p)->kind == T_DOTID || peek(p)->kind == T_DOTNUM) && !peek(p)->space_before) next(p); // h.upper, h.2
         }
         ix->flag = 'k';
       } else {
@@ -784,6 +784,7 @@ static Node *parse_stmt(P *p) {
     } else if (t->text == S("while")) {
       next(p);
       n = mk(p, N_WHILE, t);
+      skip_fact_name(p);
       n->a = parse_cond(p);
       Token *d = expect_kw(p, "do");
       n->b = parse_block(p, d);
