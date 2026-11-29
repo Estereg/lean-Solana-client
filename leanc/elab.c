@@ -253,7 +253,8 @@ static Type *resolve_type(Node *n, Node *ctx, bool allow_io) {
   if (n->kind == N_TYPROD) return ty_prod(resolve_type(n->a, ctx, false), resolve_type(n->b, ctx, false));
   if (n->kind == N_TYFUN) error_at(n, "function types are not supported by leanc (first-order code only)");
   if (n->n == 1) {
-    if (n->name == S("Array")) return ty_array(resolve_type(n->list[0], ctx, false));
+    // a Vector is an array whose length the proofs know: at run time, just the array
+    if (n->name == S("Array") || n->name == S("Vector")) return ty_array(resolve_type(n->list[0], ctx, false));
     if (n->name == S("Option")) return ty_option(resolve_type(n->list[0], ctx, false));
     if (n->name == S("IO")) {
       if (!allow_io) error_at(n, "IO actions cannot be stored in data; IO is only allowed as a return type");
@@ -441,6 +442,7 @@ static Builtin builtins[] = {
     {"ByteArray.size", "Y&>N", B_OP, OP_BA_SIZE},
     {"ByteArray.get!", "Y&N>b", B_OP, OP_BA_GET},
     {"ByteArray.set!", "YNb>Y", B_OP, OP_BA_SET},
+    {"ByteArray.set", "YNb>Y", B_OP, OP_BA_SET}, // with a proof that the index is in range
     {"ByteArray.extract", "Y&NN>Y", B_RT, 0, "Rt.baExtract"},
     {"ByteArray.append", "YY&>Y", B_RT, 0, "Rt.baAppend"},
     {"ByteArray.isEmpty", "Y&>B", B_RT, 0, "Rt.baIsEmpty"},
@@ -534,6 +536,7 @@ static Builtin builtins[] = {
     {"Array.emptyWithCapacity", "", B_SPECIAL, SP_ARRAY_STATIC, "cap"},
     {"Array.mkEmpty", "", B_SPECIAL, SP_ARRAY_STATIC, "cap"},
     {"Array.replicate", "", B_SPECIAL, SP_ARRAY_STATIC, "replicate"},
+    {"Vector.replicate", "", B_SPECIAL, SP_ARRAY_STATIC, "replicate"},
     {"Array.mkArray", "", B_SPECIAL, SP_ARRAY_STATIC, "replicate"},
     {NULL}};
 
@@ -1179,6 +1182,7 @@ static Expr *apply_builtin(Builtin *b, Expr *first, Node **args, int nargs, Type
   if (b->kind == B_OP) {
     e->num = (u64)b->arg;
     e->num2 = (u64)b->arg2;
+    e->kernel = b->arg == OP_BA_SET && intern(b->name) == S("ByteArray.set");
     if (b->arg == OP_BA_LE) elab_require("Rt.baLe");
     if (b->arg == OP_BA_PUTLE || b->arg == OP_VEC) elab_require("Rt.baUnique");
   } else {
@@ -1189,7 +1193,17 @@ static Expr *apply_builtin(Builtin *b, Expr *first, Node **args, int nargs, Type
   return e;
 }
 
-static Expr *apply_ref(Ref r, const char *name, Expr *first, Node **args, int nargs, Type *expected, Node *at) {
+static Expr *apply_ref(Ref r, const char *name, Expr *first, Node **args0, int nargs0, Type *expected, Node *at) {
+  // proofs have no run-time content: `by ...` arguments go, and so does whatever is passed for a proof parameter
+  Node **args = xalloc(sizeof(Node *) * (u64)(nargs0 + 1));
+  int nargs = 0;
+  u64 mask = r.kind == R_FUNC && r.fn->node ? r.fn->node->num : 0;
+  for (int i = 0; i < nargs0; i++) {
+    int place = i + (first ? 1 : 0);
+    if (args0[i]->kind == N_PROOF || (place < 64 && (mask >> place) & 1)) continue;
+    args[nargs++] = args0[i];
+  }
+  if (r.kind == R_BUILTIN && intern(r.bi->name) == S("ByteArray.set") && nargs == (first ? 3 : 4)) nargs--; // b.set i v h
   switch (r.kind) {
   case R_FUNC: return call_func(r.fn, first, args, nargs, at);
   case R_BUILTIN: return apply_builtin(r.bi, first, args, nargs, expected, at);
@@ -1242,7 +1256,13 @@ static Expr *apply_method(Expr *recv, const char *name, Node **args, int nargs, 
       return mk_op(OP_ARR_GET, t->elem, at, 2, recv, elab_arg(args[0], ty_nat), NULL);
     if (name == S("set!") && nargs == 2)
       return mk_op(OP_ARR_SET, t, at, 3, recv, elab_arg(args[0], ty_nat), elab_arg(args[1], t->elem));
+    if (name == S("set") && (nargs == 2 || nargs == 3)) { // with a proof (given, or found by the official toolchain)
+      Expr *e = mk_op(OP_ARR_SET, t, at, 3, recv, elab_arg(args[0], ty_nat), elab_arg(args[1], t->elem));
+      e->kernel = true;
+      return e;
+    }
     if (name == S("pop") && nargs == 0) return mk_op(OP_ARR_POP, t, at, 1, recv, NULL, NULL);
+    if (name == S("toArray") && nargs == 0) return recv; // a Vector's array
     if (name == S("isEmpty") && nargs == 0)
       return mk_op(OP_EQ, ty_bool, at, 2, mk_op(OP_ARR_SIZE, ty_nat, at, 1, recv, NULL, NULL), mk_int(0, ty_nat, at),
                    NULL);
@@ -1591,6 +1611,7 @@ static Expr *elab(Node *n, Type *expected) {
     return acc;
   }
   case N_UNIT: return mk_unit(n);
+  case N_PROOF: error_at(n, "a proof where a value is expected");
   case N_IDENT: case N_FIELD: case N_DOTID: return elab_app(n, NULL, 0, expected, n);
   case N_APP: return elab_app(n->a, n->list, n->n, expected, n);
   case N_INDEX: {
@@ -1599,9 +1620,12 @@ static Expr *elab(Node *n, Type *expected) {
     Expr *i = elab(n->b, ty_nat);
     if (!ty_is_int(i->type)) error_at(n->b, "index must be a Nat or USize, got %s", ty_name(i->type));
     i = conv(i, ty_nat, n);
-    if (t->kind == K_ARRAY) return mk_op(OP_ARR_GET, t->elem, n, 2, a, i, NULL);
-    if (t == ty_bytes) return mk_op(OP_BA_GET, ty_u8, n, 2, a, i, NULL);
-    error_at(n, "cannot index into %s", ty_name(t));
+    Expr *e = NULL;
+    if (t->kind == K_ARRAY) e = mk_op(OP_ARR_GET, t->elem, n, 2, a, i, NULL);
+    else if (t == ty_bytes) e = mk_op(OP_BA_GET, ty_u8, n, 2, a, i, NULL);
+    else error_at(n, "cannot index into %s", ty_name(t));
+    e->kernel = n->flag == 'k'; // a[i] and a[i]'h: the source proves the index in range
+    return e;
   }
   case N_BINOP: return elab_binop(n, expected);
   case N_UNOP: {
@@ -1662,6 +1686,7 @@ static Expr *elab(Node *n, Type *expected) {
     Type *t = expected ? ty_strip(expected) : NULL;
     if (!t) error_at(n, "anonymous constructor ⟨...⟩ needs a known expected type");
     if (t->kind == K_PROD) return elab_tuple(n->list, n->n, t, n);
+    if (t->kind == K_ARRAY && n->n == 2) return elab(n->list[0], t); // ⟨array, proof of its length⟩: a Vector
     if (t->kind != K_STRUCT) error_at(n, "anonymous constructor used where %s is expected", ty_name(t));
     resolve_decl(t->decl);
     return elab_ctor_app(t, 0, n->list, n->n, n);

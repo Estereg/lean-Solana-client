@@ -63,6 +63,7 @@ static const char *usage =
     "  -m FILE   write the address of every function to FILE (for reading a profile)\n"
     "  --proven PREFIX    fail unless every runtime check in the functions so named is proven never to fire\n"
     "  --unproven PREFIX  list the checks in the functions so named that are not (\"\" for all)\n"
+    "  --kernel PREFIX    fail unless every bounds check in the functions so named carries a proof (a[i], a[i]'h) for Lean's kernel\n"
     "  --whole            prove across functions too: what callers pass and what is returned (slower)\n"
     "  --keep-checks      emit the proven checks all the same: one that fires is a wrong proof\n";
 
@@ -78,6 +79,7 @@ static int real_main(int argc, char **argv) {
     else if (intern(a) == intern("--unproven") && i + 1 < argc) opt_unproven = argv[++i];
     else if (intern(a) == intern("--proven") && i + 1 < argc && nopt_proven < 16) opt_proven[nopt_proven++] = argv[++i];
     else if (intern(a) == intern("--keep-checks")) opt_keep_checks = true;
+    else if (intern(a) == intern("--kernel") && i + 1 < argc && nopt_kernel < 16) opt_kernel[nopt_kernel++] = argv[++i];
     else if (intern(a) == intern("--whole")) opt_whole = true;
     else if (a[0] == '-') {
       plat_write(2, usage, strlen(usage));
@@ -121,7 +123,7 @@ static int real_main(int argc, char **argv) {
     buf_fmt(&b, "leanc: %s: %d functions, %d constants, %lu bytes\n", out, nwork, ngwork, elf.len);
     static const char *what[] = {"array accesses", "Nat operations", "Option.get!", "matches", "panic!"};
     for (int k = 0; k < 5; k++)
-      buf_fmt(&b, "leanc: %s proven never to fail: %d of %d\n", what[k], prove_done[k], prove_total[k]);
+      buf_fmt(&b, "leanc: %s proven never to fail: %d of %d (by Lean's kernel: %d)\n", what[k], prove_done[k], prove_total[k], prove_kernel[k]);
     plat_write(2, b.p, b.len);
   }
   return 0;

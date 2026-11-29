@@ -73,7 +73,9 @@ static bool recording, created;
 
 bool opt_keep_checks, opt_whole;
 const char *opt_unproven, *opt_proven[16];
-int nopt_proven, prove_total[5], prove_done[5], prove_missed;
+int nopt_proven, prove_total[5], prove_done[5], prove_kernel[5], prove_missed;
+const char *opt_kernel[16];
+int nopt_kernel;
 
 // ------------------------------------------------------------ linear forms
 static Lin lconst(i64 c) {
@@ -828,7 +830,8 @@ static bool run_op(Expr *e, Lin *out) {
     return true;
   case OP_ARR_SIZE: case OP_BA_SIZE: *out = size_of(at[0]); return true;
   case OP_ARR_GET: case OP_BA_GET: case OP_ARR_SET: case OP_BA_SET:
-    mark(e, prove_le(v[1], size_of(at[0]), -1));
+    mark(e, e->kernel || prove_le(v[1], size_of(at[0]), -1));
+    if (e->kernel) fact_le(v[1], size_of(at[0]), -1); // the source proves it, and Lean's kernel checked the proof
     *out = latom(op_term(op, t, at[0], at[1], at[2], e->nargs));
     return true;
   case OP_BA_PUTLE:
@@ -1228,7 +1231,17 @@ static void tally(Expr *e, const char *name, const char *file) {
   int k = check_kind(e);
   if (k >= 0) {
     prove_total[k]++;
-    if (e->safe == 1) prove_done[k]++;
+    if (k == 3 && e->safe == 1) e->kernel = true; // Lean refuses a match that misses a case, and its kernel checks the match it builds
+    if (e->kernel) prove_kernel[k]++;
+    bool kernel_owed = false;
+    for (int i = 0; k <= 1 && !e->kernel && i < nopt_kernel; i++) kernel_owed = kernel_owed || str_starts(name, opt_kernel[i]);
+    if (kernel_owed && (k == 0 || e->safe != 1)) { // a bound Lean's kernel should have checked, or a sum leanc could not show
+      prove_missed++;
+      Buf b = {0};
+      buf_fmt(&b, "%s:%d: not proven by Lean's kernel: %s (in %s)\n", file, e->line, kind_names[k], name);
+      plat_write(2, b.p, b.len);
+    }
+    if (e->safe == 1 || e->kernel) prove_done[k]++;
     else {
       bool must = false;
       for (int i = 0; i < nopt_proven; i++) must = must || str_starts(name, opt_proven[i]);
@@ -1339,7 +1352,25 @@ static void reach(Expr *e) {
   for (int i = 0; i < e->narms; i++) reach(e->arms[i].body);
 }
 
+// Inside an index that Lean's kernel proved below an array's size, every sum and product on the way down
+// from the index (through sums and products only) is at most the index: no larger than an array can be.
+static void below_index(Expr *e) {
+  if (e->kind != E_OP || ty_strip(e->type)->kind != K_NAT || (e->num != OP_ADD && e->num != OP_MUL)) return;
+  e->kernel = true;
+  below_index(e->args[0]), below_index(e->args[1]);
+}
+static void kernel_sums(Expr *e) {
+  if (!e) return;
+  if (e->kind == E_OP && e->kernel && (e->num == OP_ARR_GET || e->num == OP_BA_GET || e->num == OP_ARR_SET || e->num == OP_BA_SET))
+    below_index(e->args[1]);
+  kernel_sums(e->a), kernel_sums(e->b), kernel_sums(e->c);
+  for (int i = 0; i < e->nargs; i++) kernel_sums(e->args[i]);
+  for (int i = 0; i < e->narms; i++) kernel_sums(e->arms[i].body);
+}
+
 void prove_program(void) {
+  for (int i = 0; i < nwork; i++) kernel_sums(work[i]->body);
+  for (int i = 0; i < ngwork; i++) kernel_sums(gwork[i]->init);
   arena = xalloc((u64)(1 << 21) * sizeof(Lin));
   for (int i = 0; i < nwork; i++)
     if (!work[i]->reached && (work[i]->name == intern("main") || str_starts(work[i]->name, "Rt.")))

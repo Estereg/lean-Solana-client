@@ -121,6 +121,7 @@ enum {
   N_BREAK,
   N_CONTINUE,
   N_UNLESS,   // a = cond, b = body
+  N_PROOF,    // a proof term (`by ...`): checked by the official toolchain, erased
   N_FUN,
   // types
   N_TYNAME,   // name, list = args
@@ -384,6 +385,7 @@ struct Expr {
   int label;        // codegen scratch
   int depth;        // codegen scratch (scope depth)
   int safe;         // a runtime check: 1 if it was proven never to fire (prove.c), 2 if not
+  bool kernel;      // an access whose index the source proves in range: Lean's kernel checked it, no check is emitted
 };
 
 struct Func {
@@ -444,7 +446,9 @@ extern bool opt_keep_checks;       // emit proven checks all the same, to catch 
 extern bool opt_whole;             // find what holds between functions too, over the whole program (slower)
 extern const char *opt_unproven;   // list the unproven checks of functions whose name starts so
 extern const char *opt_proven[16]; // fail if a function whose name starts so has an unproven check
-extern int nopt_proven, prove_total[5], prove_done[5], prove_missed;
+extern int nopt_proven, prove_total[5], prove_done[5], prove_kernel[5], prove_missed;
+extern const char *opt_kernel[16]; // fail unless every bounds check in the functions so named is proven by Lean's kernel
+extern int nopt_kernel;
 
 // ------------------------------------------------------------------- codegen
 void gen_program(Func *main_fn, Buf *out);

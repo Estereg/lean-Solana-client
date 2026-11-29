@@ -12,8 +12,8 @@ static const char *keywords[] = {
 // Longest-match punctuation table (UTF-8 aware).
 static const char *symbols[] = {
     "<<<", ">>>", "&&&", "|||", "^^^", "~~~", "|>.", ":=", "=>", "->", "<-", "&&", "||", "==",
-    "!=", "<=", ">=", "++", "::", "..", "#[", "|>", "<|", "←", "→", "⟨", "⟩", "×", "≠", "≤",
-    "≥", "∧", "∨", "¬", "↦", "(", ")", "[", "]", "{", "}", ",", ":", ";", "|", "@", "#", "+",
+    "!=", "<=", ">=", "++", "::", "..", "#v[", "#[", "|>", "<|", "←", "→", "⟨", "⟩", "×", "≠", "≤",
+    "≥", "∧", "∨", "¬", "↔", "∈", "∣", "↦", "(", ")", "[", "]", "{", "}", ",", ":", ";", "|", "@", "#", "+",
     "-", "*", "/", "%", "<", ">", "=", "!", ".", "?", "^", "$", "&", NULL};
 
 static bool is_id_start(u8 c) {
@@ -279,6 +279,13 @@ TokenStream lex(const char *file, const char *src, u64 len, int line0, int col0)
       continue;
     }
 
+    // `a[i]'h`: the index comes with a proof that it is in range
+    if (c == '\'' && !space && lx->ntoks && lx->toks[lx->ntoks - 1].kind == T_SYM && lx->toks[lx->ntoks - 1].text == intern("]")) {
+      advance(lx, 1);
+      Token *t = push(lx, T_SYM, line, col, space);
+      t->text = intern("'");
+      continue;
+    }
     if (c == '\'') {
       advance(lx, 1);
       u32 cp;

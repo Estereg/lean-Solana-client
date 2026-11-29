@@ -299,7 +299,7 @@ static void panic_if(int cc, int kind, int line) {
 
 // A check the prover showed can never fire is not emitted, unless asked for to catch a wrong proof.
 static void check_if(Expr *e, int cc, int kind) {
-  if (e->safe != 1) panic_if(cc, kind, e->line);
+  if (e->safe != 1 && !e->kernel) panic_if(cc, kind, e->line);
   else if (opt_keep_checks) panic_if(cc, PANIC_PROOF, e->line);
 }
 
@@ -1025,7 +1025,7 @@ static void gen_op(Expr *e) {
     return;
   case OP_ARR_GET: case OP_BA_GET: {
     bool temp = gen_borrow_with_index(e->args[0], e->args[1]);
-    if (e->safe != 1 || opt_keep_checks) alu_rm(ALU_CMP, RAX, RCX, 8);
+    if ((e->safe != 1 && !e->kernel) || opt_keep_checks) alu_rm(ALU_CMP, RAX, RCX, 8);
     check_if(e, CC_AE, PANIC_BOUNDS);
     if (op == OP_BA_GET) {
       ins_idx(0, 0x0F, 0xB6, RAX, RCX, RAX, 0, 24);

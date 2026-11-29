@@ -133,6 +133,21 @@ static Node *parse_type_atom(P *p) {
 
 static Node *parse_type(P *p) {
   Node *n = parse_type_atom(p);
+  if (n->kind == N_TYNAME && n->n == 0 && n->name == S("Vector")) { // Vector α n: an array of n, the length for proofs
+    Vec args = {0};
+    vpush(&args, parse_type_atom(p));
+    n->list = args.v;
+    n->n = args.n;
+    Token *len = next(p); // the length: a number, a name, or an expression in parentheses
+    if (len->kind == T_SYM && len->text == S("(")) {
+      for (int depth = 1; depth && peek(p)->kind != T_EOF;) {
+        Token *t = next(p);
+        if (t->kind == T_SYM && t->text == S("(")) depth++;
+        else if (t->kind == T_SYM && t->text == S(")")) depth--;
+      }
+    }
+    return n;
+  }
   if (n->kind == N_TYNAME && n->n == 0 && is_generic_type(n->name)) {
     Vec args = {0};
     vpush(&args, parse_type_atom(p));
@@ -178,7 +193,7 @@ static bool can_start_arg(P *p, Token *t) {
   case T_DOTID: return t->space_before;
   case T_KW: return t->text == S("do") && !p->no_do;
   case T_SYM:
-    if (t->text == S("(") || t->text == S("⟨") || t->text == S("#[") || t->text == S("{")) return true;
+    if (t->text == S("(") || t->text == S("⟨") || t->text == S("#[") || t->text == S("#v[") || t->text == S("{")) return true;
     if (t->text == S("[")) return t->space_before;
     return false;
   }
@@ -296,6 +311,43 @@ static Node *parse_let_head(P *p) {
   return n;
 }
 
+// ---- proofs: checked by the official toolchain, erased here
+static bool is_open(Token *t) { return t->kind == T_SYM && (t->text == S("(") || t->text == S("[") || t->text == S("{") || t->text == S("⟨")); }
+static bool is_close(Token *t) { return t->kind == T_SYM && (t->text == S(")") || t->text == S("]") || t->text == S("}") || t->text == S("⟩")); }
+
+// Skips a proof up to the bracket that closes what it is in, or (when it is not in brackets) to the
+// first token on a later line at or left of column `col`.
+static void skip_proof(P *p, int line, int col) {
+  for (int depth = 0;; next(p)) {
+    Token *t = peek(p);
+    if (t->kind == T_EOF) return;
+    if (depth == 0 && (is_close(t) || (t->kind == T_SYM && t->text == S(",")) || (t->line > line && t->col <= col))) return;
+    if (is_open(t)) depth++;
+    else if (is_close(t)) depth--;
+  }
+}
+
+// Whether the binder type ahead, up to its `)`, is a proposition: it relates or connects values.
+static bool prop_ahead(P *p) {
+  for (int i = p->pos, depth = 0; p->toks[i].kind != T_EOF; i++) {
+    Token *t = &p->toks[i];
+    if (is_open(t)) depth++;
+    else if (is_close(t) && depth-- == 0) return false;
+    else if (depth == 0 && t->kind == T_SYM &&
+             (t->text == S("=") || t->text == S("<") || t->text == S("≤") || t->text == S(">") || t->text == S("≥") ||
+              t->text == S("≠") || t->text == S("∧") || t->text == S("∨") || t->text == S("¬") || t->text == S("↔") ||
+              t->text == S("∈") || t->text == S("∣")))
+      return true;
+    else if (depth == 0 && t->kind == T_SYM && t->text == S(":=")) return false;
+  }
+  return false;
+}
+
+// `if h : c`, `for h : i in`: a name for the fact, which is a proof and erased.
+static void skip_fact_name(P *p) {
+  if (peek(p)->kind == T_IDENT && tok_is(peek2(p), T_SYM, ":")) next(p), next(p);
+}
+
 static Node *parse_primary(P *p) {
   Token *t = peek(p);
   switch (t->kind) {
@@ -332,9 +384,22 @@ static Node *parse_primary(P *p) {
     return n;
   }
   case T_KW:
+    if (t->text == S("by")) { // a proof, as an argument
+      next(p);
+      Node *n = mk(p, N_PROOF, t);
+      skip_proof(p, t->line, p->pos_col >= 0 ? p->pos_col : t->col);
+      return n;
+    }
+    if (t->text == S("have")) { // `have h : P := proof` then the term it is for
+      next(p);
+      skip_proof(p, t->line, t->col);
+      accept_sym(p, ";");
+      return parse_expr(p, 0);
+    }
     if (t->text == S("if")) {
       next(p);
       Node *n = mk(p, N_IF, t);
+      skip_fact_name(p);
       n->a = parse_expr(p, 0);
       expect_kw(p, "then");
       n->b = parse_expr(p, 0);
@@ -394,7 +459,7 @@ static Node *parse_primary(P *p) {
       p->no_do = save_do;
       return n;
     }
-    if (t->text == S("⟨") || t->text == S("#[")) {
+    if (t->text == S("⟨") || t->text == S("#[") || t->text == S("#v[")) { // #v[...]: a Vector, an array at run time
       bool anon = t->text == S("⟨");
       next(p);
       p->pos_col = -1;
@@ -530,8 +595,20 @@ static Node *parse_postfix(P *p) {
       if (!peek(p)->space_before && is_sym(p, "!")) {
         next(p);
         ix->flag = '!';
+      } else if (is_sym(p, "'")) { // a[i]'h: h proves the index in range
+        next(p);
+        Token *h = peek(p);
+        if (is_open(h)) {
+          next(p);
+          skip_proof(p, h->line, -1);
+          next(p);
+        } else {
+          next(p);
+          while (peek(p)->kind == T_DOTID && !peek(p)->space_before) next(p);
+        }
+        ix->flag = 'k';
       } else {
-        err(p, peek(p), "only the checked form a[i]! is supported for indexing");
+        ix->flag = 'k'; // a[i]: the official toolchain proves the index in range
       }
       n = ix;
     } else {
@@ -668,6 +745,7 @@ static Node *parse_do_if(P *p, int col) {
   Token *t = expect_kw(p, "if");
   Node *n = mk(p, N_IF, t);
   n->flag = 1; // statement form
+  skip_fact_name(p);
   n->a = parse_expr(p, 0);
   Token *th = expect_kw(p, "then");
   n->b = parse_block(p, th);
@@ -697,6 +775,7 @@ static Node *parse_stmt(P *p) {
     } else if (t->text == S("for")) {
       next(p);
       n = mk(p, N_FOR, t);
+      skip_fact_name(p);
       n->name = expect_ident(p);
       expect_kw(p, "in");
       n->a = parse_cond(p);
@@ -728,6 +807,10 @@ static Node *parse_stmt(P *p) {
       n = mk(p, N_RETURN, t);
       Token *a = peek(p);
       if (a->line == t->line && !block_end(p)) n->a = parse_expr(p, 0);
+    } else if (t->text == S("have")) { // a fact for the proofs that follow: erased
+      next(p);
+      skip_proof(p, t->line, t->col);
+      n = mk(p, N_UNIT, t);
     } else if (t->text == S("break")) {
       next(p);
       n = mk(p, N_BREAK, t);
@@ -777,6 +860,15 @@ static void parse_params(P *p, Vec *out) {
     }
     if (names.n == 0) err(p, peek(p), "expected parameter name");
     expect_sym(p, ":");
+    if (prop_ahead(p)) { // a proof: checked by the official toolchain, erased here (and so are the arguments for it)
+      skip_proof(p, peek(p)->line, -1);
+      expect_sym(p, ")");
+      for (int i = 0; i < names.n; i++) {
+        names.v[i]->flag = 8;
+        vpush(out, names.v[i]);
+      }
+      continue;
+    }
     accept_sym(p, "@"); // borrow annotation  (x : @& T)
     if (is_sym(p, "&")) next(p);
     Node *ty = parse_type(p);
@@ -883,7 +975,11 @@ Module parse_module(const char *file, const char *src, u64 len) {
       Vec params = {0};
       parse_params(p, &params);
       d->list = params.v;
-      d->n = params.n;
+      d->n = 0;
+      for (int i = 0; i < params.n; i++) // proofs are taken out; d->num marks where they were
+        if (params.v[i]->flag == 8) {
+          if (i < 64) d->num |= 1ull << i;
+        } else d->list[d->n++] = params.v[i];
       if (accept_sym(p, ":")) d->type = parse_type(p);
       d->str = pending_extern;
       pending_extern = NULL;
