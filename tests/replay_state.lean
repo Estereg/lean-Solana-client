@@ -31,3 +31,18 @@ def main : IO Unit := do
   let stake : Snapshot.EpochStakes := ⟨42, 1000, #[⟨key, key, 1000, bls, key, 42⟩]⟩
   let decoded := ReplayState.stakesOfBytes (ReplayState.stakesBytes stake)
   IO.println s!"stakes round trip: {decoded.voters.size == 1 && ReplayState.stakesBytes decoded == ReplayState.stakesBytes stake}"
+  let mut bank := Wire.putU64 ReplayState.bankMagic 10
+  for _ in [0:2136] do
+    bank := bank.push 0
+  IO.println s!"V2 bank layout: {ReplayState.validBank bank}"
+  let legacyBank := ReplayState.legacyBankMagic ++ bank.extract 8 bank.size
+  IO.println s!"V1 bank layout: {ReplayState.validBank legacyBank}"
+  IO.println s!"incomplete bank rejected: {!ReplayState.validBank (bank.extract 0 (bank.size - 1))}"
+  IO.println s!"partial blockhash rejected: {!ReplayState.validBank (bank.push 0)}"
+  let mut full := bank
+  for _ in [0:32 * 151] do
+    full := full.push 0
+  IO.println s!"full recent hash queue: {ReplayState.validBank full}"
+  for _ in [0:32] do
+    full := full.push 0
+  IO.println s!"oversized hash queue rejected: {!ReplayState.validBank full}"

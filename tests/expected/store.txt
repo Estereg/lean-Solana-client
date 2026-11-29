@@ -22,3 +22,12 @@ incomplete epoch metadata refused: true
 epoch-specific rewards restored: true
 bad epoch-specific rewards refused: true
 legacy rewards: true, ambiguous legacy refused true
+legacy bank and keys: true
+V1 to V2 migration: true
+unpublished keys ignored: true
+same-slot checkpoint: true, changed keys refused true
+new bank committed: true, old generation removed true
+older bank refused: true
+empty stake keys accepted: true
+missing stake keys refused: true
+partial stake key refused: true

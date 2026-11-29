@@ -104,4 +104,45 @@ def restoreRewards (dir : String) (epoch partitions : UInt64) : IO Rewards := do
     return rewardsOfBytes legacy.data partitions
   return badRewards
 
+-- ----------------------------------------------------------------- bank checkpoints
+
+def bankMagic : ByteArray := "LSBANK02".toUTF8
+def legacyBankMagic : ByteArray := "LSBANK01".toUTF8
+
+/-- Fixed bank fields followed by at most 151 whole blockhashes. Both versions have the same bank layout. -/
+def validBank (b : ByteArray) : Bool :=
+  b.size >= 2152 && b.size <= 2152 + 32 * 151 && (b.size - 2152) % 32 == 0 &&
+    (b.extract 0 8 == bankMagic || b.extract 0 8 == legacyBankMagic)
+
+def keysPath (dir : String) (slot : UInt64) : String := s!"{dir}/stake-keys-{slot}.bin"
+
+/-- V2 keys belong to the bank's exact slot. V1 uses the original filename. -/
+def restoreKeys (dir : String) (bank : ByteArray) : IO ReadResult := do
+  if !validBank bank then
+    return ⟨ByteArray.empty, false, false⟩
+  let path := if bank.extract 0 8 == bankMagic then keysPath dir (Wire.u64 bank 8) else s!"{dir}/stake-keys.bin"
+  let r ← read path 0x10000000
+  return { r with ok := r.ok && r.data.size % 32 == 0 }
+
+/-- Publish the new keys first and the bank last. An earlier bank keeps its own keys until the new
+    bank is durable. Re-publishing an identical V2 bank is a no-op, rather than rewriting its keys. -/
+def writeCheckpoint (dir : String) (bank keys : ByteArray) : IO Bool := do
+  if !validBank bank || bank.extract 0 8 != bankMagic || keys.size % 32 != 0 || keys.size > 0x10000000 then
+    return false
+  let slot := Wire.u64 bank 8
+  let previous ← read s!"{dir}/bank.bin" 16384
+  if previous.ok then
+    if !validBank previous.data || Wire.u64 previous.data 8 > slot then
+      return false
+    if previous.data.extract 0 8 == bankMagic && Wire.u64 previous.data 8 == slot then
+      let oldKeys ← restoreKeys dir previous.data
+      return previous.data == bank && oldKeys.ok && oldKeys.data == keys
+  else if !previous.missing then
+    return false
+  if !(← Sys.writeFileDurable (keysPath dir slot) dir keys) || !(← Sys.writeFileDurable s!"{dir}/bank.bin" dir bank) then
+    return false
+  if previous.ok && previous.data.extract 0 8 == bankMagic then
+    Sys.unlink (keysPath dir (Wire.u64 previous.data 8))
+  return true
+
 end ReplayState
