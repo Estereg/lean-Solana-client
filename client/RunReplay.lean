@@ -1404,6 +1404,15 @@ def main : IO Unit := do
     checkers := 0
   else if count == 0 then
     count := 1
+  -- Hold a shared snapshot lock and serialize all replay writers (live and offline).
+  -- Workers inherit the descriptors, so a dying parent cannot release them while workers remain.
+  let stateLock ← Sys.lockDirectory stateDir false
+  if Sys.isErr stateLock then
+    fail s!"cannot lock snapshot store {stateDir}"
+  Sys.mkdir s!"{stateDir}/replay"
+  let replayLock ← Sys.lockDirectory s!"{stateDir}/replay" true
+  if Sys.isErr replayLock then
+    fail s!"cannot lock replay store {stateDir}/replay (another replay may be running)"
   -- ---- the processes that check signatures, started before there is much to copy
   let mut askChecker : Array UInt64 := Array.emptyWithCapacity checkers
   let mut hearChecker : Array UInt64 := Array.emptyWithCapacity checkers

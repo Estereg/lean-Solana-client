@@ -584,10 +584,13 @@ def main : IO Unit := do
     IO.println s!"announced    {announced}"
   -- ---- the store and the processes that fill it
   if !peek then
+    Sys.mkdir dir
+    let lock ← Sys.lockDirectory dir true
+    if Sys.isErr lock then
+      fail s!"cannot lock snapshot store {dir} (another process may be using it)"
     let existing ← Sys.readFile s!"{dir}/state.json" 65536
     if existing.size != 0 && !replace then
       fail s!"{dir} already holds a store (slot {RunBlock.jsonField existing "slot" 0}); pass --replace to overwrite it"
-    Sys.mkdir dir
     Sys.unlink s!"{dir}/state.json"
   let page ← Sys.mmapShared (4096 * workers.toUInt64)
   let seedBytes ← IO.getRandomBytes 8
@@ -899,6 +902,9 @@ def account : IO Unit := do
   let key := Base58.decode address
   if key.size != 32 then
     fail s!"'{address}' is not an address\n{usage}"
+  let lock ← Sys.lockDirectory dir false
+  if Sys.isErr lock then
+    fail s!"cannot lock snapshot store {dir}"
   let state ← Sys.readFile s!"{dir}/state.json" 65536
   if state.size == 0 then
     fail s!"{dir} holds no store (load one with: leansol snapshot)"

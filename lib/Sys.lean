@@ -365,6 +365,19 @@ def openFile (path : String) (flags : UInt64) : IO UInt64 := do
   let p := Unsafe.addr cpath
   syscall 2 (p + 24) flags 0x1a4 0 0 0
 
+/-- Hold a nonblocking advisory lock on a directory, without creating a lock file.
+    The descriptor keeps the lock alive until it and its inherited copies are closed.
+    Returns an error if the directory cannot be opened or the lock cannot be acquired. -/
+def lockDirectory (path : String) (exclusive : Bool) : IO UInt64 := do
+  let fd ← openFile path 0x10000
+  if isErr fd then
+    return fd
+  let r ← syscall 73 fd (if exclusive then 6 else 5) 0 0 0 0
+  if isErr r then
+    close fd
+    return r
+  return fd
+
 /-- Writes `len` bytes starting at address `addr`, all of them. -/
 def writeFrom (fd addr len : UInt64) : IO Bool := do
   let mut off : UInt64 := 0
