@@ -53,6 +53,7 @@ def usage : String :=
   "  --follow       after a block whose hash differs, continue from the block's own hash\n" ++
   "  --timing       say where each block's time went\n" ++
   "  --interpret    run every program with the interpreter, none as machine code\n" ++
+  "  --jit-mib N    maximum executable JIT memory in MiB (default 1024; 0 = interpreter only)\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
   "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
   "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
@@ -1326,7 +1327,7 @@ def announce (sock : UInt64) (port : UInt16) (stateDir : String) (m : Snapshot.M
 
 /-- How the executor is going, for the node to show (see `Export.json`). -/
 def status (slot executed certified tip savedSlot : UInt64) (stopped : Bool) : IO ByteArray := do
-  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}}".toUTF8
+  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"jitBytes\": {← Rt.codeMemory}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}}".toUTF8
 
 def main : IO Unit := do
   let args ← RunProgram.args
@@ -1346,6 +1347,7 @@ def main : IO Unit := do
   -- say where each block's time went
   let mut timing := false
   let mut interpret := false
+  let mut jitMiB : UInt64 := 1024
   let mut checkers := 3
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
@@ -1395,6 +1397,13 @@ def main : IO Unit := do
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
         count := RunBlock.number v
+      else if a == "--jit-mib" then
+        match RunProgram.number v with
+        | some n =>
+          if n > 65536 then
+            fail "--jit-mib must be between 0 and 65536"
+          jitMiB := n
+        | none => fail "--jit-mib must be between 0 and 65536"
       else if a == "--trace" then
         trace := (RunBlock.number v).toNat
       else if a == "--cap" then
@@ -1406,6 +1415,8 @@ def main : IO Unit := do
       i := i + 2
   if stateDir == "" || blocksDir == "" then
     fail usage
+  interpret := interpret || jitMiB == 0
+  Rt.setCodeBudget (if interpret then 0 else jitMiB * 1048576)
   if live then
     checkers := 0
   else if count == 0 then
