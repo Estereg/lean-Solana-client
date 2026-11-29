@@ -88,8 +88,8 @@ def combine (j : Mont.Num) (a : Point) (k : Mont.Num) (b : Point) : Point := Id.
   while i > 0 do
     i := i - 1
     result := double result
-    let bitJ := (j[i / 32]! >>> (i % 32).toUInt64) &&& 1 == 1
-    let bitK := (k[i / 32]! >>> (i % 32).toUInt64) &&& 1 == 1
+    let bitJ := Mont.bit j i
+    let bitK := Mont.bit k i
     if bitJ && bitK then
       result := add result both
     else if bitJ then
@@ -111,7 +111,7 @@ def decode (key : ByteArray) : Option Point :=
       let root := Mont.pow fp rhs #[0x00000000, 0x00000000, 0x40000000, 0x00000000, 0x00000000, 0x40000000, 0xC0000000, 0x3FFFFFFF]
       if !(Mont.same (fmul root root) rhs) then none
       else
-        let odd := (fp.leave root)[0]! &&& 1 == 1
+        let odd := Mont.bit (fp.leave root) 0
         some ⟨x, if odd == (key[0]! == 3) then root else Mont.subMod p Mont.zero root, fp.one⟩
 
 /-- Is `(r, s)` in the range the program accepts: `r` from 1 to below the order, `s` from 1 to half the order? -/

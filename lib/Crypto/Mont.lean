@@ -10,6 +10,11 @@ Montgomery's method avoids the division: numbers are kept multiplied by
 
 A number is eight 32-bit digits, least significant first, each in a 64-bit
 word. A `Field` holds what the method needs to know about a modulus.
+
+Numbers come from anywhere (a table, a point's coordinates), so each
+operation that reads digits by their place first asks that all eight are
+there, and answers zero (or "no") of an array that is shorter: then no read
+can fall outside.
 -/
 
 namespace Mont
@@ -32,7 +37,7 @@ structure Field where
   inverse64 : UInt64
   deriving Inhabited
 
-def zero : Num := Array.replicate 8 0
+def zero : Num := #[0, 0, 0, 0, 0, 0, 0, 0]
 
 def isZero (a : Num) : Bool := Id.run do
   for d in a do
@@ -41,6 +46,8 @@ def isZero (a : Num) : Bool := Id.run do
   return true
 
 def same (a b : Num) : Bool := Id.run do
+  if a.size < 8 || b.size < 8 then
+    return false
   for i in [0:8] do
     if a[i]! != b[i]! then
       return false
@@ -48,6 +55,8 @@ def same (a b : Num) : Bool := Id.run do
 
 /-- `a ≥ b`. -/
 def atLeast (a b : Num) : Bool := Id.run do
+  if a.size < 8 || b.size < 8 then
+    return false
   let mut i := 8
   while i > 0 do
     i := i - 1
@@ -57,6 +66,8 @@ def atLeast (a b : Num) : Bool := Id.run do
 
 /-- `a − b` for `a ≥ b`. -/
 def subRaw (a b : Num) : Num := Id.run do
+  if a.size < 8 || b.size < 8 then
+    return zero
   let mut out : Num := Array.emptyWithCapacity 8
   let mut borrow : UInt64 := 0
   for i in [0:8] do
@@ -67,6 +78,8 @@ def subRaw (a b : Num) : Num := Id.run do
 
 /-- `a + b` modulo `m`, for `a` and `b` below `m`. -/
 def addMod (m a b : Num) : Num := Id.run do
+  if m.size < 8 || a.size < 8 || b.size < 8 then
+    return zero
   let mut out : Num := Array.emptyWithCapacity 8
   let mut carry : UInt64 := 0
   for i in [0:8] do
@@ -150,7 +163,9 @@ Worked in four 64-bit words (the eight 32-bit digits, paired), each product of t
 its low half by an ordinary multiplication and its high half by `Fast.mulHi`. A carry out of an addition
 is seen by the sum being smaller than what was added. One round per word of `b`: add `a` times that word,
 then the multiple of the modulus that makes the lowest word zero, and drop that word. -/
-def mul (f : Field) (a b : Num) : Num :=
+def mul (f : Field) (a b : Num) : Num := Id.run do
+  if a.size < 8 || b.size < 8 then
+    return zero
   let a0 := a[0]! ||| (a[1]! <<< 32)
   let a1 := a[2]! ||| (a[3]! <<< 32)
   let a2 := a[4]! ||| (a[5]! <<< 32)
@@ -355,13 +370,15 @@ def mul (f : Field) (a b : Num) : Num :=
     let d1 := r1 - m1 - k0
     let d2 := r2 - m2 - k1
     let d3 := r3 - m3 - k2
-    #[d0 &&& 0xFFFFFFFF, d0 >>> 32, d1 &&& 0xFFFFFFFF, d1 >>> 32, d2 &&& 0xFFFFFFFF, d2 >>> 32, d3 &&& 0xFFFFFFFF, d3 >>> 32]
-  else
-    #[r0 &&& 0xFFFFFFFF, r0 >>> 32, r1 &&& 0xFFFFFFFF, r1 >>> 32, r2 &&& 0xFFFFFFFF, r2 >>> 32, r3 &&& 0xFFFFFFFF, r3 >>> 32]
+    return #[d0 &&& 0xFFFFFFFF, d0 >>> 32, d1 &&& 0xFFFFFFFF, d1 >>> 32, d2 &&& 0xFFFFFFFF, d2 >>> 32, d3 &&& 0xFFFFFFFF, d3 >>> 32]
+  return #[r0 &&& 0xFFFFFFFF, r0 >>> 32, r1 &&& 0xFFFFFFFF, r1 >>> 32, r2 &&& 0xFFFFFFFF, r2 >>> 32, r3 &&& 0xFFFFFFFF, r3 >>> 32]
 
 /-- A number below the modulus, into Montgomery form and back. -/
 def Field.enter (f : Field) (a : Num) : Num := mul f a f.square
 def Field.leave (f : Field) (a : Num) : Num := mul f a #[1, 0, 0, 0, 0, 0, 0, 0]
+
+/-- Bit `i` of a number (zero past its digits). -/
+def bit (a : Num) (i : Nat) : Bool := i / 32 < a.size && (a[i / 32]! >>> (i % 32).toUInt64) &&& 1 == 1
 
 /-- `a` (in Montgomery form) to the power `e` (an ordinary number of eight digits). -/
 def pow (f : Field) (a e : Num) : Num := Id.run do
@@ -370,7 +387,7 @@ def pow (f : Field) (a e : Num) : Num := Id.run do
   while i > 0 do
     i := i - 1
     result := mul f result result
-    if (e[i / 32]! >>> (i % 32).toUInt64) &&& 1 == 1 then
+    if bit e i then
       result := mul f result a
   return result
 
@@ -378,22 +395,26 @@ def pow (f : Field) (a e : Num) : Num := Id.run do
 def inv (f : Field) (a : Num) : Num :=
   pow f a (subRaw f.m #[2, 0, 0, 0, 0, 0, 0, 0])
 
-/-- Thirty-two bytes at `o` as a number, most significant byte first (or last). -/
+/-- Thirty-two bytes at `o` as a number, most significant byte first (or last); zero if they are not all there. -/
 def ofBytes (b : ByteArray) (o : Nat) (bigEndian : Bool) : Num := Id.run do
+  if b.size < 32 || o > b.size - 32 then
+    return zero
   let mut out : Num := Array.emptyWithCapacity 8
   for i in [0:8] do
     let mut d : UInt64 := 0
     for k in [0:4] do
-      let at_ := if bigEndian then o + 31 - (4 * i + k) else o + 4 * i + k
-      d := d ||| (b[at_]!.toUInt64 <<< (8 * k).toUInt64)
+      let byte := if bigEndian then b[o + 31 - (4 * i + k)]! else b[o + 4 * i + k]!
+      d := d ||| (byte.toUInt64 <<< (8 * k).toUInt64)
     out := out.push d
   return out
 
 def toBytes (a : Num) (bigEndian : Bool) : ByteArray := Id.run do
+  if a.size < 8 then
+    return Fast.zeroed 32 32
   let mut out := ByteArray.emptyWithCapacity 32
   for i in [0:32] do
-    let at_ := if bigEndian then 31 - i else i
-    out := out.push (a[at_ / 4]! >>> (8 * (at_ % 4)).toUInt64).toUInt8
+    let digit := if bigEndian then a[(31 - i) / 4]! >>> (8 * ((31 - i) % 4)).toUInt64 else a[i / 4]! >>> (8 * (i % 4)).toUInt64
+    out := out.push digit.toUInt8
   return out
 
 end Mont

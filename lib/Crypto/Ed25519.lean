@@ -213,17 +213,12 @@ def invert (a : Fe) : Fe :=
 /-- `a^((p - 5) / 8) = a^(2^252 - 3)`, used to take square roots. -/
 def pow22523 (a : Fe) : Fe := mul (sqn (pow250 a) 2) a
 
-def le64 (b : ByteArray) (o : Nat) : UInt64 :=
-  b[o]!.toUInt64 ||| (b[o + 1]!.toUInt64 <<< 8) ||| (b[o + 2]!.toUInt64 <<< 16) |||
-    (b[o + 3]!.toUInt64 <<< 24) ||| (b[o + 4]!.toUInt64 <<< 32) ||| (b[o + 5]!.toUInt64 <<< 40) |||
-    (b[o + 6]!.toUInt64 <<< 48) ||| (b[o + 7]!.toUInt64 <<< 56)
-
 /-- Decodes 32 little-endian bytes, ignoring the top bit (bit 255). -/
 def fromBytes (b : ByteArray) : Fe :=
-  let w0 := le64 b 0
-  let w1 := le64 b 8
-  let w2 := le64 b 16
-  let w3 := le64 b 24 &&& 0x7fffffffffffffff
+  let w0 := Fast.le64 b 0
+  let w1 := Fast.le64 b 8
+  let w2 := Fast.le64 b 16
+  let w3 := Fast.le64 b 24 &&& 0x7fffffffffffffff
   ⟨w0 &&& mask26,
    (w0 >>> 26) &&& mask26,
    ((w0 >>> 52) ||| (w1 <<< 12)) &&& mask26,
@@ -259,18 +254,12 @@ def toBytes (a : Fe) : ByteArray := Id.run do
     l := l.set! (i + 1) (l[i + 1]! + (l[i]! >>> 26))
     l := l.set! i (l[i]! &&& mask26)
   l := l.set! 9 (l[9]! &&& 0x1fffff)
-  -- pack 10 x 26 bits into bytes
-  let mut out := ByteArray.emptyWithCapacity 32
-  let mut acc : UInt64 := 0
-  let mut nbits : UInt64 := 0
-  for i in [0:10] do
-    acc := acc ||| (l[i]! <<< nbits)
-    nbits := nbits + 26
-    while nbits >= 8 && out.size < 32 do
-      out := out.push acc.toUInt8
-      acc := acc >>> 8
-      nbits := nbits - 8
-  return out
+  -- pack 10 x 26 bits into four words
+  let w0 := l[0]! ||| (l[1]! <<< 26) ||| (l[2]! <<< 52)
+  let w1 := (l[2]! >>> 12) ||| (l[3]! <<< 14) ||| (l[4]! <<< 40)
+  let w2 := (l[4]! >>> 24) ||| (l[5]! <<< 2) ||| (l[6]! <<< 28) ||| (l[7]! <<< 54)
+  let w3 := (l[7]! >>> 10) ||| (l[8]! <<< 16) ||| (l[9]! <<< 42)
+  return Fast.push64 (Fast.push64 (Fast.push64 (Fast.push64 (ByteArray.emptyWithCapacity 32) w0) w1) w2) w3
 
 def isZero (a : Fe) : Bool := Id.run do
   let b := toBytes a
@@ -524,9 +513,7 @@ def basePoint : Point :=
 def baseTable : Array Point := Point.table basePoint
 
 /-- The `i`-th 4-bit digit of a little-endian scalar. -/
-def nibble (s : ByteArray) (i : Nat) : Nat :=
-  let b := s[i / 2]!
-  if i % 2 == 0 then (b &&& 15).toNat else (b >>> 4).toNat
+def nibble (s : ByteArray) (i : Nat) : Nat := ((Fast.byte s (i / 2) >>> (4 * (i % 2)).toUInt64) &&& 15).toNat
 
 /-- `[s]P + [k]Q` with one shared doubling chain (Straus' trick), given the
 window tables of P and Q. Scalars are 32 little-endian bytes. -/
@@ -570,12 +557,8 @@ def geL (r0 r1 r2 r3 : UInt64) : Bool :=
   else if r1 != l1 then r1 > l1
   else r0 >= l0
 
-def words (r0 r1 r2 r3 : UInt64) : ByteArray := Id.run do
-  let mut out := ByteArray.emptyWithCapacity 32
-  for w in #[r0, r1, r2, r3] do
-    for i in [0:8] do
-      out := out.push (w >>> (i.toUInt64 * 8)).toUInt8
-  return out
+def words (r0 r1 r2 r3 : UInt64) : ByteArray :=
+  Fast.push64 (Fast.push64 (Fast.push64 (Fast.push64 (ByteArray.emptyWithCapacity 32) r0) r1) r2) r3
 
 /-- Reduces a little-endian integer of any length modulo L, one bit at a time. -/
 def scReduce (h : ByteArray) : ByteArray := Id.run do
@@ -606,10 +589,12 @@ def scReduce (h : ByteArray) : ByteArray := Id.run do
 
 /-- A canonical scalar is one already reduced modulo L. -/
 def scIsCanonical (s : ByteArray) : Bool :=
-  !(geL (Fe.le64 s 0) (Fe.le64 s 8) (Fe.le64 s 16) (Fe.le64 s 24))
+  !(geL (Fast.le64 s 0) (Fast.le64 s 8) (Fast.le64 s 16) (Fast.le64 s 24))
 
 /-- `(a * b + c) mod L` for 32-byte little-endian scalars. -/
 def scMulAdd (a b c : ByteArray) : ByteArray := Id.run do
+  if a.size < 32 || b.size < 32 || c.size < 32 then
+    return ByteArray.empty
   -- schoolbook product over bytes: column sums stay far below 2^64
   let mut acc : Array UInt64 := Array.replicate 65 0
   for i in [0:32] do
@@ -642,7 +627,7 @@ def scInvert (a : ByteArray) : ByteArray := Id.run do
   for i in [0:253] do
     let bit := 252 - i
     r := scMul r r
-    if (power[bit / 8]! >>> (bit % 8).toUInt8) &&& 1 == 1 then
+    if (Fast.byte power (bit / 8) >>> (bit % 8).toUInt64) &&& 1 == 1 then
       r := scMul r a
   return r
 
@@ -672,9 +657,9 @@ def verify (pk sig msg : ByteArray) : Bool := Id.run do
 /-- The secret scalar and nonce prefix derived from a 32-byte seed. -/
 def expandSeed (seed : ByteArray) : ByteArray × ByteArray :=
   let h := Sha512.hash seed
-  let a := h.extract 0 32
-  let a := a.set! 0 (a[0]! &&& 248)
-  let a := a.set! 31 ((a[31]! &&& 127) ||| 64)
+  -- the first half, its lowest three bits cleared and its top two bits set to 01
+  let a := words (Fast.le64 h 0 &&& 0xFFFFFFFFFFFFFFF8) (Fast.le64 h 8) (Fast.le64 h 16)
+    ((Fast.le64 h 24 &&& 0x7FFFFFFFFFFFFFFF) ||| 0x4000000000000000)
   (a, h.extract 32 64)
 
 /-- The 32-byte public key for a 32-byte seed. -/

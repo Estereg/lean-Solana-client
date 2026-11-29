@@ -16,6 +16,8 @@ def a24 : Fe := Fe.fromBytes (Hex.decode "41db0100000000000000000000000000000000
 
 /-- `secret` (32 bytes, clamped as the RFC says) times the point whose coordinate is `point`. -/
 def multiply (secret point : ByteArray) : ByteArray := Id.run do
+  if secret.size < 32 then
+    return ByteArray.empty
   let k := (secret.set! 0 (secret[0]! &&& 248)).set! 31 ((secret[31]! &&& 127) ||| 64)
   let x1 := Fe.fromBytes point
   let mut x2 := Fe.one
