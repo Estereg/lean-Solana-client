@@ -108,9 +108,8 @@ def sorted (voters : Array Snapshot.Voter) : Array Snapshot.Voter := Id.run do
       out := out.push v
   return out
 
-/-- The schedule of an epoch of `slots` slots: for each run of four slots, the index of its leader in `sorted voters`. -/
-def draw (voters : Array Snapshot.Voter) (epoch : UInt64) (slots repeat_ : Nat) : Array Nat := Id.run do
-  let order := sorted voters
+/-- Draw leader indices from voters already sorted and deduplicated by `sorted`. -/
+def drawSorted (order : Array Snapshot.Voter) (epoch : UInt64) (slots repeat_ : Nat) : Array Nat := Id.run do
   if order.size == 0 then
     return Array.emptyWithCapacity 0
   -- running totals of stake; a draw below the total picks the first voter whose running total exceeds it
@@ -141,6 +140,10 @@ def draw (voters : Array Snapshot.Voter) (epoch : UInt64) (slots repeat_ : Nat) 
     out := out.push low
   return out
 
+/-- The schedule of an epoch of `slots` slots: for each run of four slots, the index of its leader in `sorted voters`. -/
+def draw (voters : Array Snapshot.Voter) (epoch : UInt64) (slots repeat_ : Nat) : Array Nat :=
+  drawSorted (sorted voters) epoch slots repeat_
+
 -- A table of schedules, for handing to other processes: for each epoch,
 --   epoch, first slot, number of slots, number of leaders (8 bytes each),
 --   the leaders' identities (32 bytes each, in schedule order),
@@ -153,7 +156,7 @@ def table (m : Snapshot.Manifest) (what : Nat) : ByteArray := Id.run do
   for e in m.epochStakes do
     let order := sorted e.voters
     if m.slotsPerEpoch != 0 && e.epoch >= m.firstNormalEpoch && order.size != 0 && order.size < 65536 then
-      let picks := draw e.voters e.epoch m.slotsPerEpoch.toNat run
+      let picks := drawSorted order e.epoch m.slotsPerEpoch.toNat run
       if picks.size != 0 then
         t := Wire.putU64 t e.epoch
         t := Wire.putU64 t (m.firstNormalSlot + (e.epoch - m.firstNormalEpoch) * m.slotsPerEpoch)
