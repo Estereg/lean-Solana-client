@@ -100,14 +100,14 @@ P = tests/programs
 oracle:
 	cargo build --release --quiet --manifest-path tests/oracle/Cargo.toml --target-dir build/oracle
 	cargo build --release --quiet --manifest-path tests/oracle-next/Cargo.toml --target-dir build/oracle-next
-	build/oracle/release/oracle transaction $(P)/sysvar_probe.so $(P)/counter.so | diff - tests/expected/transaction.txt
-	build/oracle/release/oracle builtins $(P)/counter.so $(P)/noop.so | diff - tests/expected/builtins.txt
-	build/oracle-next/release/oracle-next anchor $(P)/anchor_vault.so $(P)/anchor_vault_v3.so | diff - tests/expected/anchor.txt
-	build/oracle-next/release/oracle-next versions $(P)/sysvar_probe.so $(P)/sysvar_probe_v1.so $(P)/sysvar_probe_v2.so $(P)/sysvar_probe_v3.so | diff - tests/expected/versions.txt
-	build/oracle-next/release/oracle-next bls | diff - tests/expected/bls.txt
-	build/oracle-next/release/oracle-next memory $(P)/memory_probe.so | diff - tests/expected/memory.txt
-	build/oracle-next/release/oracle-next vote | diff - tests/expected/vote.txt
-	build/oracle-next/release/oracle-next zkproof tests/zkproofs.bin | diff - tests/expected/zkproof.txt
+	build/oracle/release/oracle transaction $(P)/sysvar_probe.so $(P)/counter.so > build/oracle/transaction.out && diff build/oracle/transaction.out tests/expected/transaction.txt
+	build/oracle/release/oracle builtins $(P)/counter.so $(P)/noop.so > build/oracle/builtins.out && diff build/oracle/builtins.out tests/expected/builtins.txt
+	build/oracle-next/release/oracle-next anchor $(P)/anchor_vault.so $(P)/anchor_vault_v3.so > build/oracle/anchor.out && diff build/oracle/anchor.out tests/expected/anchor.txt
+	build/oracle-next/release/oracle-next versions $(P)/sysvar_probe.so $(P)/sysvar_probe_v1.so $(P)/sysvar_probe_v2.so $(P)/sysvar_probe_v3.so > build/oracle/versions.out && diff build/oracle/versions.out tests/expected/versions.txt
+	build/oracle-next/release/oracle-next bls > build/oracle/bls.out && diff build/oracle/bls.out tests/expected/bls.txt
+	build/oracle-next/release/oracle-next memory $(P)/memory_probe.so > build/oracle/memory.out && diff build/oracle/memory.out tests/expected/memory.txt
+	build/oracle-next/release/oracle-next vote > build/oracle/vote.out && diff build/oracle/vote.out tests/expected/vote.txt
+	build/oracle-next/release/oracle-next zkproof tests/zkproofs.bin > build/oracle/zkproof.out && diff build/oracle/zkproof.out tests/expected/zkproof.txt
 	@echo "Agave's runtime and the Lean virtual machine agree on every scenario"
 
 # Optional: have the official Lean toolchain type-check every Lean file here
