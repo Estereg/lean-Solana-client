@@ -46,18 +46,19 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
     if d.size < 20 then
       -- (nothing came for a tenth of a second: the acknowledgements saved up go out)
       for k in [0:peers.size] do
-        let p := peers[k]!
-        let (c, out) := p.conn.tick
-        peers := peers.set! k { p with conn := c }
-        for a in out do
-          let _ ← Sys.sendTo sock p.ip p.port a
+        if h : k < peers.size then
+          let p := peers[k]
+          let (c, out) := p.conn.tick
+          peers := peers.set k { p with conn := c }
+          for a in out do
+            let _ ← Sys.sendTo sock p.ip p.port a
       continue
     -- whose it is: by the id it is addressed to, or, for a first packet, by where it comes from
-    let long := d[0]! &&& 0x80 != 0
-    let to := if long then d.extract 6 (6 + d[5]!.toNat) else d.extract 1 9
+    let long := Wire.u8 d 0 &&& 0x80 != 0
+    let to := if long then d.extract 6 (6 + (Wire.u8 d 5).toNat) else d.extract 1 9
     let mut at_ := peers.size
-    for k in [0:peers.size] do
-      let p := peers[k]!
+    for h : k in [0:peers.size] do
+      let p := peers[k]
       if p.conn.ours == to || (long && p.ip == got.ip && p.port == got.port && !p.conn.established) then
         at_ := k
     if at_ >= peers.size then
@@ -65,31 +66,31 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
       match Quic.accept d (fresh.extract 0 32) (fresh.extract 32 64) (fresh.extract 64 72) seed identity protocol with
       | none => continue
       | some c => peers := peers.push ⟨c, got.ip, got.port, false⟩
-    if at_ >= peers.size then
-      continue -- (it was found or has just been added: this only makes it plain)
-    let p := peers[at_]!
-    let (c0, answers) := p.conn.receive d
-    let mut c := c0
-    let mut said := p.said
-    for a in answers do
-      let _ ← Sys.sendTo sock got.ip got.port a
-    if c.established && !said then
-      IO.println s!"  {Ip.toString got.ip}:{got.port} connected; the other side is {Base58.encode c.tls.peer}"
-      said := true
-    for message in c.received do
-      IO.println s!"  a datagram of {message.size} bytes, sent back"
-      echoed := echoed + 1
-      if renew && echoed % 4 == 0 then
-        c := c.renew
-        IO.println "  (with this side's keys renewed)"
-      let (after, packet) := c.datagram message
-      c := after
-      let _ ← Sys.sendTo sock got.ip got.port packet
-    c := { c with received := Array.emptyWithCapacity 8 }
-    if c.closed && said then
-      IO.println s!"  {c.error}"
-      said := false
-    peers := peers.set! at_ { p with conn := c, said := said }
+    -- (it was found or has just been added)
+    if h : at_ < peers.size then
+      let p := peers[at_]
+      let (c0, answers) := p.conn.receive d
+      let mut c := c0
+      let mut said := p.said
+      for a in answers do
+        let _ ← Sys.sendTo sock got.ip got.port a
+      if c.established && !said then
+        IO.println s!"  {Ip.toString got.ip}:{got.port} connected; the other side is {Base58.encode c.tls.peer}"
+        said := true
+      for message in c.received do
+        IO.println s!"  a datagram of {message.size} bytes, sent back"
+        echoed := echoed + 1
+        if renew && echoed % 4 == 0 then
+          c := c.renew
+          IO.println "  (with this side's keys renewed)"
+        let (after, packet) := c.datagram message
+        c := after
+        let _ ← Sys.sendTo sock got.ip got.port packet
+      c := { c with received := Array.emptyWithCapacity 8 }
+      if c.closed && said then
+        IO.println s!"  {c.error}"
+        said := false
+      peers := peers.set at_ { p with conn := c, said := said }
 
 def main : IO Unit := do
   let args ← RunProgram.args
@@ -101,18 +102,18 @@ def main : IO Unit := do
   let mut renewKeys := false
   let mut i := 2
   while i < args.size do
-    let a := args[i]!
+    let a := RunProgram.part args i
     if a == "--identity" && i + 1 < args.size then
-      identityFile := args[i + 1]!
+      identityFile := RunProgram.part args (i + 1)
       i := i + 2
     else if a == "--listen" && i + 1 < args.size then
-      listenPort := (RunBlock.number args[i + 1]!).toUInt16
+      listenPort := (RunBlock.number (RunProgram.part args (i + 1))).toUInt16
       i := i + 2
     else if a == "--renew" then
       renewKeys := true
       i := i + 1
     else if a == "--seconds" && i + 1 < args.size then
-      seconds := RunBlock.number args[i + 1]!
+      seconds := RunBlock.number (RunProgram.part args (i + 1))
       i := i + 2
     else
       if target == "" then

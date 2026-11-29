@@ -52,10 +52,11 @@ def perSec (delta : UInt64) (ms : Nat) : UInt64 :=
 def largest (counts : Array UInt64) : Nat := Id.run do
   let mut best := counts.size
   let mut bestCount : UInt64 := 0
-  for j in [0:counts.size] do
-    if counts[j]! > bestCount then
+  for h : j in [0:counts.size] do
+    let c := counts[j]'h.upper
+    if c > bestCount then
       best := j
-      bestCount := counts[j]!
+      bestCount := c
   return best
 
 def row (label value : String) : String :=
@@ -99,11 +100,11 @@ def frame (sh : Shared) (cfg : Config) (startMs : Nat) (prev cur : Sample) : IO 
     -- next most common client
     let best := largest cCounts
     let mut left := Fmt.spaces 47
-    if best < cCounts.size then
+    if h : best < cCounts.size then
       let name := if best == 14 then "other" else Crds.clientName best.toUInt64
-      left := "   " ++ Fmt.padRight name 22 ++ Fmt.padLeft (Fmt.thousands cCounts[best]!) 6 ++ "  " ++ cyan ++
-        Fmt.bar cCounts[best]! nodes 14 ++ reset
-      cCounts := cCounts.set! best 0
+      left := "   " ++ Fmt.padRight name 22 ++ Fmt.padLeft (Fmt.thousands cCounts[best]) 6 ++ "  " ++ cyan ++
+        Fmt.bar cCounts[best] nodes 14 ++ reset
+      cCounts := cCounts.set best 0
     let vkey ← m.get (M.versions + 2 * line)
     let vcount ← m.get (M.versions + 2 * line + 1)
     let mut right := ""
@@ -120,9 +121,9 @@ def frame (sh : Shared) (cfg : Config) (startMs : Nat) (prev cur : Sample) : IO 
     kCounts := kCounts.push (← m.get (M.kinds + k))
   for i in [0:5] do
     let best := largest kCounts
-    if best < kCounts.size then
-      s := s ++ (if i == 0 then "" else s!" {dim}·{reset} ") ++ s!"{Crds.kindName best} {Fmt.thousands kCounts[best]!}"
-      kCounts := kCounts.set! best 0
+    if h : best < kCounts.size then
+      s := s ++ (if i == 0 then "" else s!" {dim}·{reset} ") ++ s!"{Crds.kindName best} {Fmt.thousands kCounts[best]}"
+      kCounts := kCounts.set best 0
   s := s ++ eol ++ eol
 
   -- the processes
@@ -135,12 +136,13 @@ def frame (sh : Shared) (cfg : Config) (startMs : Nat) (prev cur : Sample) : IO 
   let mut load := ""
   let mut queued : UInt64 := 0
   let mut dropped : UInt64 := 0
-  for i in [0:nverify] do
+  for h : i in [0:sh.toVerify.size] do
     -- share of wall time this tile spent inside Ed25519
-    let pct := if dt != 0 && i < cur.busyUs.size && i < prev.busyUs.size then (cur.busyUs[i]! - prev.busyUs[i]!) / (dt.toUInt64 * 10) else 0
+    let pct := if h2 : dt ≠ 0 ∧ i < cur.busyUs.size ∧ i < prev.busyUs.size then (cur.busyUs[i]'(by omega) - prev.busyUs[i]'(by omega)) / (dt.toUInt64 * 10) else 0
     load := load ++ Fmt.padLeft s!"{pct}%" 5
-    queued := queued + (← sh.toVerify[i]!.depth)
-    dropped := dropped + (← sh.toVerify[i]!.dropped)
+    let ring := sh.toVerify[i]'h.upper
+    queued := queued + (← ring.depth)
+    dropped := dropped + (← ring.dropped)
   s := s ++ s!"   {yellow}verify {reset}  {Fmt.padLeft (Fmt.thousands (perSec (cur.sigs - prev.sigs) dt)) 7} sig/s" ++
     s!"  load{load}   queued {queued}  dropped {dropped}{eol}"
   let mut gq : UInt64 := 0

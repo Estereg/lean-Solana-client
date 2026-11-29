@@ -61,11 +61,10 @@ def verifyPacket (m : Ipc.Metrics) (out : Ipc.Ring) (tile : Nat) (msg : Ipc.Msg)
     m.add M.otherRx 1
 
 def verifyTile (sh : Shared) (tile : Nat) : IO Unit := do
-  if tile >= sh.toVerify.size || tile >= sh.toGossip.size then
-    return
-  let ring := sh.toVerify[tile]!
-  let out := sh.toGossip[tile]!
-  repeat
-    match (← ring.recv 500) with
-    | none => pure ()
-    | some msg => verifyPacket sh.metrics out tile msg
+  if h : tile < sh.toVerify.size ∧ tile < sh.toGossip.size then
+    let ring := sh.toVerify[tile]
+    let out := sh.toGossip[tile]
+    repeat
+      match (← ring.recv 500) with
+      | none => pure ()
+      | some msg => verifyPacket sh.metrics out tile msg

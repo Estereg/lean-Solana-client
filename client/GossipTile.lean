@@ -30,7 +30,7 @@ structure State where
   hashes : ByteArray
   nodes : Nodes
   /-- Records accepted, per CRDS type. -/
-  kinds : Array UInt64
+  kinds : Vector UInt64 16
   fresh : UInt64
   dups : UInt64
 
@@ -38,7 +38,7 @@ namespace State
 
 def create (cap : Nat) : State :=
   ⟨Set64.create (1 <<< 20), Array.emptyWithCapacity cap, ByteArray.emptyWithCapacity (cap * 32),
-    Nodes.create 32768, Array.replicate 16 0, 0, 0⟩
+    Nodes.create 32768, Vector.replicate 16 0, 0, 0⟩
 
 /-- Row of the node that owns the record, adding it if there is room. -/
 def rowFor (nodes : Nodes) (v : ByteArray) (origin : Nat) : Nodes × Nat :=
@@ -70,8 +70,8 @@ def ingest (st : State) (v : ByteArray) : State := Id.run do
   let info := Crds.scan v 64
   let mut nodes := nodes
   let mut kinds := kinds
-  if info.kind < 14 then
-    kinds := kinds.set! info.kind (kinds[info.kind]! + 1)
+  if h : info.kind < 14 then
+    kinds := kinds.set info.kind (kinds[info.kind]'(by omega) + 1) (by omega)
   if info.kind == Crds.kindContactInfo then
     let c := Crds.parseContact v info.body
     if Wire.ok c.stop then
@@ -149,8 +149,8 @@ def pullRound (sh : Shared) (cfg : Config) (st : State) (rng : UInt64) : IO UInt
     let keys : Array UInt64 := #[k0, k1, r]
     -- the filter lists what we already hold in this partition
     let mut bits := Gossip.zeroBloom
-    for i in [0:st.prefixes.size] do
-      if st.prefixes[i]! >>> (64 - maskBits) == part then
+    for h : i in [0:st.prefixes.size] do
+      if st.prefixes[i]'h.upper >>> (64 - maskBits) == part then
         bits := Gossip.bloomAdd bits keys st.hashes (i * 32)
     let _ ← sh.toNet.push t (Gossip.pullRequest keys bits part maskBits contact)
     sh.metrics.add M.pullsTx 1
@@ -166,7 +166,7 @@ def publish (st : State) (sh : Shared) : IO Unit := do
   let m := sh.metrics
   let nodes := st.nodes
   Directory.write sh.directory nodes
-  let mut clients : Array UInt64 := Array.replicate 16 0
+  let mut clients : Vector UInt64 16 := Vector.replicate 16 0
   let mut versions := Tally.create 64
   -- the three newest snapshot slots, each vouched for by a different node
   let mut t0 : UInt64 := 0
@@ -178,8 +178,8 @@ def publish (st : State) (sh : Shared) : IO Unit := do
     let client := nodes.get row Nodes.fClient
     if client != 0 then
       known := known + 1
-      let bucket := if client - 1 < 14 then (client - 1).toNat else 14
-      clients := clients.set! bucket (clients[bucket]! + 1)
+      let bucket := min (client - 1).toNat 14
+      clients := clients.set bucket (clients[bucket]'(by omega) + 1) (by omega)
       versions := versions.add (nodes.get row Nodes.fVersion)
     let snap := nodes.get row Nodes.fSnapshot
     if snap != 0 then
@@ -200,14 +200,14 @@ def publish (st : State) (sh : Shared) : IO Unit := do
   m.set M.stored st.prefixes.size.toUInt64
   m.set M.valuesNew st.fresh
   m.set M.valuesDup st.dups
-  for k in [0:14] do
-    m.set (M.kinds + k) st.kinds[k]!
-  for c in [0:16] do
-    m.set (M.clients + c) clients[c]!
+  for h : k in [0:14] do
+    m.set (M.kinds + k) (st.kinds[k]'(by have : k < 14 := h.upper; omega))
+  for h : c in [0:16] do
+    m.set (M.clients + c) (clients[c]'h.upper)
   -- the eight most common versions
   let top := versions.ranked
   for i in [0:8] do
-    let (key, count) := if i < top.size then top[i]! else (0, 0)
+    let (key, count) := if h : i < top.size then top[i] else (0, 0)
     m.set (M.versions + 2 * i) key
     m.set (M.versions + 2 * i + 1) count
 
@@ -220,8 +220,8 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
   let n := sh.toGossip.size
   repeat
     let mut busy := false
-    for i in [0:n] do
-      let ring := sh.toGossip[i]!
+    for h : i in [0:n] do
+      let ring := sh.toGossip[i]'h.upper
       for _ in [0:512] do
         match (← ring.pop) with
         | none => break
@@ -244,8 +244,8 @@ def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
       -- nothing queued: sleep on the futex until a verify tile publishes
       let seq ← sh.gossipWaiter.prepare
       let mut idle := true
-      for i in [0:n] do
-        if !(← sh.toGossip[i]!.isEmpty) then
+      for h : i in [0:n] do
+        if !(← (sh.toGossip[i]'h.upper).isEmpty) then
           idle := false
       if idle then
         sh.gossipWaiter.commit seq 50
