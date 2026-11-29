@@ -24,6 +24,7 @@ the same thing on any machine. -/
 
 namespace Fast
 
+
 @[inline] def byte (b : ByteArray) (o : Nat) : UInt64 := if o < b.size then b[o]!.toUInt64 else 0
 
 /-- Two bytes at `o`, least significant first; bytes past the end count as zero. -/
@@ -180,7 +181,7 @@ namespace Ref
 
 /-- SHA-256's round constants: the first 32 bits of the fractional parts of the cube roots of the first
 64 primes. -/
-def sha256K : Array UInt32 := #[
+def sha256K : Vector UInt32 64 := #v[
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
   0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -196,54 +197,57 @@ def sha256K : Array UInt32 := #[
 `state` is the eight working words h0 to h7, four bytes each, least significant byte first. -/
 def sha256Blocks (state0 : ByteArray) (data : ByteArray) (off blocks : Nat) : ByteArray := Id.run do
   -- (the state's eight words and every block must be there)
-  if state0.size < 32 || blocks > data.size / 64 || off > data.size - 64 * blocks then
+  if h : 32 ≤ state0.size ∧ blocks ≤ data.size / 64 ∧ off ≤ data.size - 64 * blocks then
+    let mut hs : Vector UInt32 8 := Vector.replicate 8 0
+    for hk : k in [0:8] do
+      have : k < 8 := hk.upper
+      hs := hs.set k (le32 state0 (4 * k)).toUInt32
+    for hb : block in [0:blocks] do
+      have : block < blocks := hb.upper
+      let mut w : Vector UInt32 64 := Vector.replicate 64 0
+      for hi : i in [0:16] do
+        have : i < 16 := hi.upper
+        w := w.set i (data[off + 64 * block + 4 * i].toUInt32 <<< 24 |||
+          data[off + 64 * block + 4 * i + 1].toUInt32 <<< 16 |||
+          data[off + 64 * block + 4 * i + 2].toUInt32 <<< 8 ||| data[off + 64 * block + 4 * i + 3].toUInt32)
+      for hi : i in [16:64] do
+        have : i < 64 := hi.upper
+        let w15 := w[i - 15]
+        let w2 := w[i - 2]
+        let s0 := rotr32 w15 7 ^^^ rotr32 w15 18 ^^^ (w15 >>> 3)
+        let s1 := rotr32 w2 17 ^^^ rotr32 w2 19 ^^^ (w2 >>> 10)
+        w := w.set i (w[i - 16] + s0 + w[i - 7] + s1)
+      let mut a := hs[0]
+      let mut b := hs[1]
+      let mut c := hs[2]
+      let mut d := hs[3]
+      let mut e := hs[4]
+      let mut f := hs[5]
+      let mut g := hs[6]
+      let mut h := hs[7]
+      for hi : i in [0:64] do
+        have : i < 64 := hi.upper
+        let s1 := rotr32 e 6 ^^^ rotr32 e 11 ^^^ rotr32 e 25
+        let ch := (e &&& f) ^^^ (~~~e &&& g)
+        let t1 := h + s1 + ch + sha256K[i] + w[i]
+        let s0 := rotr32 a 2 ^^^ rotr32 a 13 ^^^ rotr32 a 22
+        let maj := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
+        let t2 := s0 + maj
+        h := g
+        g := f
+        f := e
+        e := d + t1
+        d := c
+        c := b
+        b := a
+        a := t1 + t2
+      hs := #v[hs[0] + a, hs[1] + b, hs[2] + c, hs[3] + d, hs[4] + e, hs[5] + f, hs[6] + g, hs[7] + h]
+    let mut out := ByteArray.emptyWithCapacity state0.size
+    for x in hs.toArray do
+      out := push32 out x.toUInt64
+    return out ++ state0.extract 32 state0.size
+  else
     return state0
-  let mut state := state0
-  for block in [0:blocks] do
-    let at_ := off + 64 * block
-    let mut w : Array UInt32 := Array.replicate 64 0
-    for i in [0:16] do
-      let j := at_ + 4 * i
-      w := w.set! i ((data[j]!.toUInt32 <<< 24) ||| (data[j + 1]!.toUInt32 <<< 16) |||
-        (data[j + 2]!.toUInt32 <<< 8) ||| data[j + 3]!.toUInt32)
-    for i in [16:64] do
-      let w15 := w[i - 15]!
-      let w2 := w[i - 2]!
-      let s0 := rotr32 w15 7 ^^^ rotr32 w15 18 ^^^ (w15 >>> 3)
-      let s1 := rotr32 w2 17 ^^^ rotr32 w2 19 ^^^ (w2 >>> 10)
-      w := w.set! i (w[i - 16]! + s0 + w[i - 7]! + s1)
-    let mut a := (le32 state 0).toUInt32
-    let mut b := (le32 state 4).toUInt32
-    let mut c := (le32 state 8).toUInt32
-    let mut d := (le32 state 12).toUInt32
-    let mut e := (le32 state 16).toUInt32
-    let mut f := (le32 state 20).toUInt32
-    let mut g := (le32 state 24).toUInt32
-    let mut h := (le32 state 28).toUInt32
-    for i in [0:64] do
-      let s1 := rotr32 e 6 ^^^ rotr32 e 11 ^^^ rotr32 e 25
-      let ch := (e &&& f) ^^^ (~~~e &&& g)
-      let t1 := h + s1 + ch + sha256K[i]! + w[i]!
-      let s0 := rotr32 a 2 ^^^ rotr32 a 13 ^^^ rotr32 a 22
-      let maj := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
-      let t2 := s0 + maj
-      h := g
-      g := f
-      f := e
-      e := d + t1
-      d := c
-      c := b
-      b := a
-      a := t1 + t2
-    state := put32 state 0 ((le32 state 0).toUInt32 + a).toUInt64
-    state := put32 state 4 ((le32 state 4).toUInt32 + b).toUInt64
-    state := put32 state 8 ((le32 state 8).toUInt32 + c).toUInt64
-    state := put32 state 12 ((le32 state 12).toUInt32 + d).toUInt64
-    state := put32 state 16 ((le32 state 16).toUInt32 + e).toUInt64
-    state := put32 state 20 ((le32 state 20).toUInt32 + f).toUInt64
-    state := put32 state 24 ((le32 state 24).toUInt32 + g).toUInt64
-    state := put32 state 28 ((le32 state 28).toUInt32 + h).toUInt64
-  return state
 
 def add32 (f : ByteArray) (d a b : Nat) : ByteArray := Id.run do
   let mut out := f

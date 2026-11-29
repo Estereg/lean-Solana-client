@@ -850,7 +850,13 @@ static void skip_command(P *p) {
 }
 
 static void parse_params(P *p, Vec *out) {
-  while (is_sym(p, "(")) {
+  while (is_sym(p, "(") || is_sym(p, "{")) {
+    if (is_sym(p, "{")) { // {n : Nat}: an implicit argument, for types and proofs only; erased
+      Token *t = next(p);
+      skip_proof(p, t->line, -1);
+      expect_sym(p, "}");
+      continue;
+    }
     next(p);
     Vec names = {0};
     while (peek(p)->kind == T_IDENT) {

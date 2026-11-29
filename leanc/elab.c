@@ -253,7 +253,8 @@ static Type *resolve_type(Node *n, Node *ctx, bool allow_io) {
   if (n->kind == N_TYPROD) return ty_prod(resolve_type(n->a, ctx, false), resolve_type(n->b, ctx, false));
   if (n->kind == N_TYFUN) error_at(n, "function types are not supported by leanc (first-order code only)");
   if (n->n == 1) {
-    // a Vector is an array whose length the proofs know: at run time, just the array
+    // a Vector is an array whose length the proofs know: at run time, just the array (of bytes: a ByteArray)
+    if (n->name == S("Vector") && resolve_type(n->list[0], ctx, false) == ty_u8) return ty_bytes;
     if (n->name == S("Array") || n->name == S("Vector")) return ty_array(resolve_type(n->list[0], ctx, false));
     if (n->name == S("Option")) return ty_option(resolve_type(n->list[0], ctx, false));
     if (n->name == S("IO")) {
@@ -479,6 +480,8 @@ static Builtin builtins[] = {
     {"Fast.quarter32", "YNNNNNN>Y", B_OP, OP_VEC, NULL, NULL, V_QUARTER32, true},
     {"Fast.compiled", "", B_SPECIAL, SP_TRUE, NULL, NULL, 0, true},
     {"Fast.bit", "B>q", B_CAST, 0, NULL, NULL, 0, true},
+    {"Fast.bytes", "Y>Y", B_CAST, 0, NULL, NULL, 0, true},   // a Vector of bytes as the ByteArray it is
+    {"Fast.lanesOf", "Y>Y", B_CAST, 0, NULL, NULL, 0, true}, // and back, with a proof of its length
     {"Fast.push16", "Yq>Y", B_RT, 0, "Rt.baPush16", NULL, 0, true},
     {"Fast.push32", "Yq>Y", B_RT, 0, "Rt.baPush32", NULL, 0, true},
     {"Fast.push64", "Yq>Y", B_RT, 0, "Rt.baPush64", NULL, 0, true},
@@ -1046,8 +1049,15 @@ static Expr *call_func(Func *f, Expr *first, Node **args, int nargs, Node *at) {
   return e;
 }
 
+static Expr *apply_builtin(Builtin *b, Expr *first, Node **args, int nargs, Type *expected, Node *at);
+
 static Expr *array_static(const char *which, Node **args, int nargs, Type *expected, Node *at) {
   Type *t = expected ? ty_strip(expected) : NULL;
+  if (which == S("replicate") && t == ty_bytes) { // Vector.replicate n 0 as bytes
+    if (nargs != 2 || args[1]->kind != N_NUM || args[1]->num) error_at(at, "a Vector of bytes can only be made of zeros here");
+    Node *two[2] = {args[0], args[0]};
+    return apply_builtin(lookup_builtin(S("Fast.zeroed")), NULL, two, 2, t, at);
+  }
   if (which == S("replicate")) {
     if (nargs != 2) error_at(at, "Array.replicate expects 2 arguments");
     Expr *n = elab_arg(args[0], ty_nat);
@@ -1198,6 +1208,10 @@ static Expr *apply_ref(Ref r, const char *name, Expr *first, Node **args0, int n
   Node **args = xalloc(sizeof(Node *) * (u64)(nargs0 + 1));
   int nargs = 0;
   u64 mask = r.kind == R_FUNC && r.fn->node ? r.fn->node->num : 0;
+  if (r.kind == R_BUILTIN) { // a builtin that takes the place of a Lean definition takes its proofs too
+    Func *lf = map_get(&funcs, intern(r.bi->name));
+    if (lf && lf->node) mask = lf->node->num;
+  }
   for (int i = 0; i < nargs0; i++) {
     int place = i + (first ? 1 : 0);
     if (args0[i]->kind == N_PROOF || (place < 64 && (mask >> place) & 1)) continue;
@@ -1206,7 +1220,12 @@ static Expr *apply_ref(Ref r, const char *name, Expr *first, Node **args0, int n
   if (r.kind == R_BUILTIN && intern(r.bi->name) == S("ByteArray.set") && nargs == (first ? 3 : 4)) nargs--; // b.set i v h
   switch (r.kind) {
   case R_FUNC: return call_func(r.fn, first, args, nargs, at);
-  case R_BUILTIN: return apply_builtin(r.bi, first, args, nargs, expected, at);
+  case R_BUILTIN: {
+    Expr *e = apply_builtin(r.bi, first, args, nargs, expected, at);
+    // a store or a vector operation whose definition asks for a proof of its bounds: checked by Lean's kernel
+    if (mask && e->kind == E_OP && (e->num == OP_VEC || e->num == OP_BA_PUTLE)) e->kernel = true;
+    return e;
+  }
   case R_CTOR: {
     if (first) error_at(at, "constructor used as a method");
     Type *t = decl_type(r.ctor->td);
@@ -1438,7 +1457,10 @@ static Expr *elab_for(Node *n) {
     Expr *body = elab_stmts(n->b->list, n->b->n, ty_unit, false, n->b);
     Expr *loop = mke(E_LOOP, ty_unit, n);
     loop->a = mk_op(OP_LT, ty_bool, n, 2, mk_local(vi, n), mk_local(vn, n), NULL);
-    loop->b = mk_let(x, mk_op(bytes ? OP_BA_GET : OP_ARR_GET, et, n, 2, mk_local(vc, n), mk_local(vi, n), NULL), body, n);
+    // (in range by construction: the index runs below the size of an array nothing changes, as in Lean's own Array.forIn)
+    Expr *get = mk_op(bytes ? OP_BA_GET : OP_ARR_GET, et, n, 2, mk_local(vc, n), mk_local(vi, n), NULL);
+    get->kernel = true;
+    loop->b = mk_let(x, get, body, n);
     Expr *inc = mke(E_ASSIGN, ty_unit, n);
     inc->var = vi;
     inc->a = mk_op(OP_ADD, ty_nat, n, 2, mk_local(vi, n), mk_int(1, ty_nat, n), NULL);
