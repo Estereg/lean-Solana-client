@@ -9,9 +9,9 @@ def toString (ip : UInt32) : String :=
 def parseAt (b : ByteArray) (start stop : Nat) : UInt32 := Id.run do
   let mut ip : UInt32 := 0
   let mut part : UInt32 := 0
-  let mut digits := 0
+  let mut digits : UInt32 := 0
   let mut dots := 0
-  for i in [start:stop] do
+  for i in [start:min stop b.size] do
     let c := b[i]!
     if c >= 48 && c <= 57 then
       part := part * 10 + (c - 48).toUInt32

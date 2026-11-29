@@ -35,17 +35,17 @@ def message (kind : UInt8) (body : ByteArray) : ByteArray := (ByteArray.empty.pu
 
 def extension (kind : Nat) (body : ByteArray) : ByteArray := be16 ByteArray.empty kind ++ framed 2 body
 
-/-- The number in `width` bytes at `o`, most significant first; 0 past the end. -/
+/-- The number in `width` bytes (four at most) at `o`, most significant first; 0 past the end. -/
 def number (b : ByteArray) (o width : Nat) : Nat := Id.run do
-  let mut v := 0
+  let mut v : UInt32 := 0
   for i in [0:width] do
-    v := v * 256 + (if o + i < b.size then b[o + i]!.toNat else 0)
-  return v
+    v := (v <<< 8) ||| (if o + i < b.size then b[o + i]!.toUInt32 else 0)
+  return v.toNat
 
 /-- The body of the extension of this kind in a list of extensions (kind, length, body, ...), or empty. -/
 def extensionIn (list : ByteArray) (kind : Nat) : ByteArray := Id.run do
   let mut o := 0
-  while o + 4 <= list.size do
+  while o < list.size - 3 do
     let size := number list (o + 2) 2
     if number list o 2 == kind then
       return list.extract (o + 4) (o + 4 + size)
@@ -149,10 +149,12 @@ def hello (random secret : ByteArray) (name protocol : String) (parameters : Byt
 /-- Is `wanted` one of the items of `list`, each `width` bytes behind a length of `lengths` bytes (0: no length)? -/
 def listed (list : ByteArray) (lengths : Nat) (wanted : ByteArray) : Bool := Id.run do
   let mut o := 0
-  while o + lengths < list.size do
+  while o < list.size - lengths do
     let size := if lengths == 0 then wanted.size else number list o lengths
     if size == wanted.size && Fast.sameAt list (o + lengths) wanted 0 size then
       return true
+    if size > list.size then
+      return false
     o := o + lengths + size
   return false
 
@@ -177,7 +179,7 @@ def Session.answer (s : Session) (m seed identity : ByteArray) : Session × Byte
   let shares := extensionIn extensions 51
   let mut theirs := ByteArray.empty
   let mut o := 2
-  while o + 4 <= shares.size do
+  while o < shares.size - 3 do
     let size := number shares (o + 2) 2
     if number shares o 2 == 0x001d && size == 32 then
       theirs := shares.extract (o + 4) (o + 36)
@@ -229,10 +231,10 @@ def Session.take (s : Session) (m seed identity : ByteArray) : Session × ByteAr
     return ({ s with transcript := s.transcript ++ m, parameters := extensionIn (body.extract 2 body.size) 57 }, nothing, nothing)
   if kind == 13 && !s.server then
     -- CertificateRequest
-    return ({ s with transcript := s.transcript ++ m, asked := true, context := body.extract 1 (1 + body[0]!.toNat) }, nothing, nothing)
+    return ({ s with transcript := s.transcript ++ m, asked := true, context := body.extract 1 (1 + number body 0 1) }, nothing, nothing)
   if kind == 11 then
     -- Certificate: a context, then a list whose first entry is the sender's own
-    let o := 1 + body[0]!.toNat
+    let o := 1 + number body 0 1
     let cert := body.extract (o + 6) (o + 6 + number body (o + 3) 3)
     return ({ s with transcript := s.transcript ++ m, peer := keyIn cert }, nothing, nothing)
   if kind == 15 then

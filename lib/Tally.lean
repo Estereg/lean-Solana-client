@@ -16,7 +16,7 @@ def create (capacity : Nat) : Tally :=
 def add (t : Tally) (k : UInt64) : Tally := Id.run do
   let ⟨keys, counts⟩ := t
   for i in [0:keys.size] do
-    if keys[i]! == k then
+    if keys[i]! == k && i < counts.size then
       return ⟨keys, counts.set! i (counts[i]! + 1)⟩
   return ⟨keys.push k, counts.push 1⟩
 
@@ -25,13 +25,13 @@ def order (t : Tally) : Array Nat := Id.run do
   let mut left := t.counts
   let mut out : Array Nat := Array.emptyWithCapacity left.size
   for _ in [0:left.size] do
-    let mut best := 0
+    let mut best := left.size
     let mut bestCount : UInt64 := 0
     for j in [0:left.size] do
       if left[j]! > bestCount then
         best := j
         bestCount := left[j]!
-    if bestCount == 0 then
+    if best >= left.size then
       break
     out := out.push best
     left := left.set! best 0

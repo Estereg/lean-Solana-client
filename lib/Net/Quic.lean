@@ -33,7 +33,7 @@ def putVar (b : ByteArray) (v : UInt64) : ByteArray := Id.run do
   let tag : UInt64 := if width == 1 then 0 else if width == 2 then 0x40 else if width == 4 then 0x80 else 0xc0
   let mut out := b
   for i in [0:width] do
-    let byte := (v >>> (8 * (width - 1 - i)).toUInt64) &&& 0xff
+    let byte := (v >>> (8 * (width - 1 - i).toUInt64)) &&& 0xff
     out := out.push (if i == 0 then byte ||| tag else byte).toUInt8
   return out
 
@@ -48,6 +48,10 @@ def varAt (b : ByteArray) (o : Nat) : UInt64 × Nat := Id.run do
   for i in [1:width] do
     v := (v <<< 8) ||| b[o + i]!.toUInt64
   return (v, o + width)
+
+/-- Where the `n` bytes from `o` end: past the end of `b` if they are not all there. -/
+def endOf (b : ByteArray) (o : Nat) (n : UInt64) : Nat :=
+  if o > b.size || n > (b.size - o).toUInt64 then b.size + 1 else o + n.toNat
 
 -- ------------------------------------------------------------------- keys and packets
 
@@ -71,6 +75,8 @@ def initialKeys (id : ByteArray) (server : Bool) : Keys :=
     (if server then "server in" else "client in") ByteArray.empty 32)
 
 def nonce (iv : ByteArray) (number : UInt64) : ByteArray := Id.run do
+  if iv.size < 12 then
+    return iv
   let mut n := iv
   for i in [0:8] do
     n := n.set! (4 + i) (n[4 + i]! ^^^ (number >>> (56 - 8 * i).toUInt64).toUInt8)
@@ -100,9 +106,12 @@ def renewed (secret : ByteArray) (old : Keys) : Keys × ByteArray :=
 /-- A packet: the header (ending in the four bytes of the number), the payload sealed with the header
 vouched for, and then the number and the low bits of the first byte masked. -/
 def protect (k : Keys) (header : ByteArray) (number : UInt64) (payload : ByteArray) : ByteArray := Id.run do
-  let numberAt := header.size - 4
   let mut packet := header ++ Aes.shut k.key (nonce k.iv number) header payload
-  let mask := Aes.encrypt k.header packet (numberAt + 4)
+  let mask := Aes.encrypt k.header packet header.size
+  -- (never: a header ends in the number, and a mask is a block of the cipher)
+  if header.size < 4 || mask.size < 5 then
+    return packet
+  let numberAt := header.size - 4
   packet := packet.set! 0 (packet[0]! ^^^ (mask[0]! &&& (if packet[0]! &&& 0x80 != 0 then 0x0f else 0x1f)))
   for i in [0:4] do
     packet := packet.set! (numberAt + i) (packet[numberAt + i]! ^^^ mask[1 + i]!)
@@ -146,27 +155,31 @@ def packetAt (d : ByteArray) (o ownId : Nat) (keys : Array Keys) (expected : Arr
     let kind := (first >>> 4) &&& 3
     if kind == 0 then
       let (token, after) := varAt d p
-      p := after + token.toNat
+      p := endOf d after token
     let (length, after) := varAt d p
-    if after > d.size || after + length.toNat > d.size || kind == 3 then
+    let last := endOf d after length
+    if last > d.size || kind == 3 then
       return unread
     numberAt := after
-    stop := after + length.toNat
+    stop := last
     level := if kind == 0 then 0 else if kind == 2 then 1 else 3
-  if level == 3 || keys[level]!.key.size == 0 || numberAt + 20 > stop then
+  -- (the number and the sample the mask is drawn from take 20 bytes)
+  if level >= 3 || keys[level]!.key.size == 0 || stop < 20 || numberAt > stop - 20 then
     return { unread with next := stop }
   let mask := Aes.encrypt keys[level]!.header d (numberAt + 4)
+  if mask.size < 5 then
+    return { unread with next := stop }
   let opened := first ^^^ (mask[0]! &&& (if long then 0x0f else 0x1f))
   let turned := level == 2 && (opened &&& 4 != 0) != turn
   let k := if turned then keys[3]! else keys[level]!
   if k.key.size == 0 then
     return { unread with next := stop }
   let width := (opened &&& 3).toNat + 1
-  let mut header := (d.extract o (numberAt + width)).set! 0 opened
+  let mut header := (ByteArray.empty.push opened) ++ d.extract (o + 1) numberAt
   let mut short : UInt64 := 0
   for i in [0:width] do
     let byte := d[numberAt + i]! ^^^ mask[1 + i]!
-    header := header.set! (numberAt - o + i) byte
+    header := header.push byte
     short := (short <<< 8) ||| byte.toUInt64
   -- the full number is the one nearest the next expected whose low bytes are those sent
   let window : UInt64 := 1 <<< (8 * width).toUInt64
@@ -207,7 +220,7 @@ def hasSeen (seen : Array UInt64) (number : UInt64) : Bool := Id.run do
 
 /-- The frame that acknowledges those numbers (nothing if there are none). -/
 def acknowledgement (seen : Array UInt64) : ByteArray := Id.run do
-  if seen.size == 0 then
+  if seen.size < 2 then
     return ByteArray.empty
   let mut b := putVar (putVar (putVar (putVar (ByteArray.empty.push 2) seen[0]!) 0) (seen.size / 2 - 1).toUInt64) (seen[0]! - seen[1]!)
   for r in [1:seen.size / 2] do
@@ -288,7 +301,7 @@ structure Conn where
   probe : ByteArray
   /-- packets of datagrams received since the last acknowledgement (they are acknowledged ten at a
   time, or when `tick` is called), and whether something else arrived that is acknowledged at once -/
-  waiting : Nat
+  waiting : UInt64
   urgent : Bool
   /-- the application's keys are renewed now and then, by either side, the other following: which
   generation is in use for sending and which for receiving (as the bit in the header says it), the
@@ -309,11 +322,13 @@ def Conn.close (c : Conn) (why : String) : Conn :=
 
 /-- A packet of `level` with these frames (must not be empty), numbered next. -/
 def Conn.packet (c : Conn) (level : Nat) (frames : ByteArray) : Conn × ByteArray :=
-  let s := c.spaces[level]!
-  -- (enough bytes after the number for the header's mask to be drawn from)
-  let payload := if frames.size < 4 then Fast.pushZeros frames (4 - frames.size) else frames
-  let header := if level == 2 then shortHeader c.theirs s.next c.turn else longHeader level c.theirs c.ours c.token s.next payload.size
-  ({ c with spaces := c.spaces.set! level { s with next := s.next + 1 } }, protect s.send header s.next payload)
+  if level > 2 then (c, ByteArray.empty)
+  else
+    let s := c.spaces[level]!
+    -- (enough bytes after the number for the header's mask to be drawn from)
+    let payload := if frames.size < 4 then Fast.pushZeros frames (4 - frames.size) else frames
+    let header := if level == 2 then shortHeader c.theirs s.next c.turn else longHeader level c.theirs c.ours c.token s.next payload.size
+    ({ c with spaces := c.spaces.set! level { s with next := s.next + 1 } }, protect s.send header s.next payload)
 
 /-- The handshake bytes of `level` from `from_` on, as a frame. -/
 def cryptoFrame (bytes : ByteArray) (from_ : Nat) : ByteArray :=
@@ -351,6 +366,8 @@ def accept (d random secret ownId seed identity : ByteArray) (protocol : String)
 
 /-- Takes the frames of a packet that arrived at `level`. -/
 def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run do
+  if level > 2 then
+    return c0
   let mut c := c0
   let mut o := 0
   let mut wantsAnswer := false
@@ -376,8 +393,9 @@ def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run
       let (code, a) := varAt payload o
       let (_, b) := if kind == 0x1c then varAt payload a else (0, a)
       let (size, d) := varAt payload b
-      let mut reason := ByteArray.emptyWithCapacity size.toNat
-      for i in [d:(if d + size.toNat < payload.size then d + size.toNat else payload.size)] do
+      let last := min (endOf payload d size) payload.size
+      let mut reason := ByteArray.emptyWithCapacity (last - d)
+      for i in [d:last] do
         reason := reason.push (if payload[i]! >= 32 && payload[i]! < 127 then payload[i]! else 63)
       c := { c with closed := true, error := s!"closed by the other side, code {code}{if kind == 0x1d then " (application)" else ""}: {String.fromUTF8! reason}" }
       continue
@@ -388,12 +406,12 @@ def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run
     if kind == 6 then
       let (offset, a) := varAt payload o
       let (size, b) := varAt payload a
-      o := b + size.toNat
+      o := endOf payload b size
       if o <= payload.size then
         c := { c with spaces := c.spaces.set! level (c.spaces[level]!.arrived offset.toNat (payload.extract b o)) }
     else if kind == 7 then
       let (size, a) := varAt payload o
-      o := a + size.toNat
+      o := endOf payload a size
     else if kind == 0x18 then
       -- another connection id to address them by: its sequence number, which to retire, the id, a reset token
       let (number, a) := varAt payload o
@@ -415,7 +433,7 @@ def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run
       o := payload.size
     else if kind == 0x31 then
       let (size, a) := varAt payload o
-      o := a + size.toNat
+      o := endOf payload a size
       if o <= payload.size then
         c := { c with received := c.received.push (payload.extract a o) }
     else if kind == 0x10 || kind == 0x12 || kind == 0x13 || kind == 0x14 || kind == 0x16 || kind == 0x17 || kind == 0x19 then
@@ -436,7 +454,7 @@ def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run
       let (_, a) := varAt payload o
       let (_, b) := if kind &&& 4 != 0 then varAt payload a else (0, a)
       let (size, d) := if kind &&& 2 != 0 then varAt payload b else ((payload.size - b).toUInt64, b)
-      o := d + size.toNat
+      o := endOf payload d size
     else
       c := c.close s!"a frame of an unknown kind, {kind}"
     if o > payload.size then
@@ -448,10 +466,12 @@ def Conn.frames (c0 : Conn) (level : Nat) (payload : ByteArray) : Conn := Id.run
 /-- Hands TLS the handshake messages that have arrived whole at `level`, and takes from it the keys of
 the next levels and what is to be sent. -/
 def Conn.handshake (c0 : Conn) (level : Nat) : Conn := Id.run do
+  if level >= 2 then
+    return c0
   let mut c := c0
   for _ in [0:16] do
     let s := c.spaces[level]!
-    if c.closed || level == 2 || s.taken + 4 > s.inbound.size then
+    if c.closed || s.taken + 4 > s.inbound.size then
       return c
     let size := 4 + Tls.number s.inbound (s.taken + 1) 3
     if s.taken + size > s.inbound.size then
@@ -488,7 +508,7 @@ def Conn.flush (c0 : Conn) (all : Bool) : Conn × Array ByteArray := Id.run do
   let mut out := ByteArray.empty
   for step in [0:3] do
     -- (the initial level last, when it is known how much the others take)
-    let level := if step == 2 then 0 else step + 1
+    let level := (step + 1) % 3
     let s := c.spaces[level]!
     let more := s.gone < s.outbound.size
     if s.send.key.size != 0 && (level != 0 || (c.server && c.tls.stage == 1 && more))
@@ -556,7 +576,7 @@ def Conn.receive (c0 : Conn) (d : ByteArray) : Conn × Array ByteArray := Id.run
         -- (from its first packet on the server is addressed by the id it chose)
         if p.level < 2 && p.source.size != 0 then
           c := { c with theirs := p.source }
-        if p.turned then
+        if p.turned && c.secrets.size == 2 then
           -- the other side sends with renewed keys: they are the ones to receive with from here on, the
           -- keys after them are made ready, and this side renews its own if it was not the one that began
           let (_, yours) := renewed c.secrets[1]! c.following

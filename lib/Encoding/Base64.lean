@@ -10,8 +10,8 @@ def encode (b : ByteArray) : String := Id.run do
   while i < b.size do
     let have_ := b.size - i
     let x := b[i]!.toNat
-    let y := if have_ > 1 then b[i + 1]!.toNat else 0
-    let z := if have_ > 2 then b[i + 2]!.toNat else 0
+    let y := (if have_ > 1 then b[i + 1]! else 0).toNat
+    let z := (if have_ > 2 then b[i + 2]! else 0).toNat
     out := out.push alphabet[x / 4]!
     out := out.push alphabet[(x % 4) * 16 + y / 16]!
     out := out.push (if have_ > 1 then alphabet[(y % 16) * 4 + z / 64]! else 61)
@@ -32,18 +32,18 @@ Returns an empty array if the text contains anything else. -/
 def decode (text : String) : ByteArray := Id.run do
   let raw := text.toUTF8
   let mut out := ByteArray.emptyWithCapacity (raw.size / 4 * 3 + 3)
-  let mut acc := 0
-  let mut bits := 0
+  let mut acc : UInt32 := 0
+  let mut bits : UInt32 := 0
   for c in raw do
     if !(c == 61 || c == 10 || c == 13 || c == 32) then
       let v := value c
       if v == 64 then
         return ByteArray.empty
-      acc := (acc * 64 + v) % 16777216
+      acc := (acc <<< 6) ||| v.toUInt32
       bits := bits + 6
       if bits >= 8 then
         bits := bits - 8
-        out := out.push ((acc / (if bits == 0 then 1 else if bits == 2 then 4 else 16)) % 256).toUInt8
+        out := out.push (acc >>> bits).toUInt8
   return out
 
 end Base64

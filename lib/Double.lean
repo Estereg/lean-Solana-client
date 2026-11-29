@@ -85,16 +85,19 @@ def sub (x y : UInt64) : UInt64 := combine x y true
 
 def wide (m e : UInt64) : Array UInt64 := Id.run do
   let shift := (e - 883).toNat
-  let mut w : Array UInt64 := Array.replicate 5 0
-  w := w.set! (shift / 64) (m <<< (shift % 64).toUInt64)
-  if shift % 64 != 0 then
-    w := w.set! (shift / 64 + 1) (m >>> (64 - shift % 64).toUInt64)
-  return #[w[0]!, w[1]!, w[2]!, w[3]!]
+  let digit := shift / 64
+  let mut w : Array UInt64 := Array.replicate 4 0
+  -- (what would lie above the four digits is dropped)
+  if digit < 4 then
+    w := w.set! digit (m <<< (shift % 64).toUInt64)
+  if shift % 64 != 0 && digit < 3 then
+    w := w.set! (digit + 1) (m >>> (64 - shift % 64).toUInt64)
+  return w
 
 def wideAdd (a b : Array UInt64) (minus : Bool) : Array UInt64 := Id.run do
   let mut r := a
   let mut carry : UInt64 := 0
-  for i in [0:4] do
+  for i in [0:min a.size b.size] do
     let s := if minus then a[i]! - b[i]! - carry else a[i]! + b[i]! + carry
     carry := if minus then (if a[i]! < b[i]! || (a[i]! == b[i]! && carry == 1) then 1 else 0)
       else (if s < a[i]! || (s == a[i]! && carry == 1) then 1 else 0)
@@ -143,7 +146,7 @@ def pow (x y : UInt64) : UInt64 := Id.run do
     log := wideAdd log (wideOver power k.toUInt64) false
   -- z = y · −ln x, halved until it is below one
   let mut z := wideMul (wide my ey) log
-  let mut halvings := 0
+  let mut halvings : UInt64 := 0
   while z[3]! != 0 do
     z := wideOver z 2
     halvings := halvings + 1
@@ -158,7 +161,8 @@ def pow (x y : UInt64) : UInt64 := Id.run do
     else
       plus := wideAdd plus term false
   let mut r := wideAdd plus less true
-  for _ in [0:halvings] do
+  -- (the whole part has 64 bits: it was not halved more often than that)
+  for _ in [0:min halvings.toNat 64] do
     r := wideMul r r
   -- its first 64 bits, and whether anything follows them
   let mut top := 3
