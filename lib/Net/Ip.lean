@@ -11,8 +11,9 @@ def parseAt (b : ByteArray) (start stop : Nat) : UInt32 := Id.run do
   let mut part : UInt32 := 0
   let mut digits : UInt32 := 0
   let mut dots := 0
-  for i in [start:min stop b.size] do
-    let c := b[i]!
+  for h : i in [start:min stop b.size] do
+    have := h.upper
+    let c := b[i]
     if c >= 48 && c <= 57 then
       part := part * 10 + (c - 48).toUInt32
       digits := digits + 1

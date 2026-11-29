@@ -22,8 +22,9 @@ def value (c : UInt8) : UInt8 :=
 def decode (s : String) : ByteArray := Id.run do
   let raw := s.toUTF8
   let mut out := ByteArray.emptyWithCapacity (raw.size / 2)
-  for i in [0:raw.size / 2] do
-    out := out.push ((value raw[2 * i]! <<< 4) ||| value raw[2 * i + 1]!)
+  for h : i in [0:raw.size / 2] do
+    have := h.upper
+    out := out.push ((value raw[2 * i] <<< 4) ||| value raw[2 * i + 1])
   return out
 
 end Hex

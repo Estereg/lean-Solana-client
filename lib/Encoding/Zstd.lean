@@ -52,15 +52,16 @@ def Back.refill (r : Back) (b : ByteArray) : Back := Id.run do
 
 /-- Opens the stream `b[start, stop)`: skips the padding and the end mark in its last byte. -/
 def Back.init (b : ByteArray) (start stop : Nat) : Back := Id.run do
-  if stop <= start || stop > b.size || b[stop - 1]! == 0 then
-    return ⟨0, 0, start, start, true⟩
-  let last := b[stop - 1]!
-  let mut high := 7
-  while (last >>> high.toUInt8) &&& 1 == 0 do
-    high := high - 1
-  -- the bits below the end mark are the first to be read
-  let r : Back := ⟨if high == 0 then 0 else last.toUInt64 <<< (64 - high).toUInt64, high, stop - 1, start, false⟩
-  return r.refill b
+  if h : start < stop ∧ stop ≤ b.size then
+    let last := b[stop - 1]
+    if last != 0 then
+      let mut high := 7
+      while (last >>> high.toUInt8) &&& 1 == 0 do
+        high := high - 1
+      -- the bits below the end mark are the first to be read
+      let r : Back := ⟨if high == 0 then 0 else last.toUInt64 <<< (64 - high).toUInt64, high, stop - 1, start, false⟩
+      return r.refill b
+  return ⟨0, 0, start, start, true⟩
 
 /-- The next `n` bits (`n` ≤ 32) without consuming them. -/
 @[inline] def Back.peek (r : Back) (n : Nat) : UInt32 :=
@@ -93,58 +94,65 @@ def highBit (x : Nat) : Nat := Id.run do
 -- -------------------------------------------------------------------- FSE
 
 /-- An FSE decoding table of `2 ^ log` states, `log` at most 9: each gives a symbol, a number
-of bits to read, and the base those bits are added to for the next state. Every table has room
-for 512 states, so that a state taken modulo 512 is always one of its entries. -/
+of bits to read, and the base those bits are added to for the next state, in one number (see
+`symbolOf`). Every table has room for 512 states, so that a state taken modulo 512 is always one
+of its entries. -/
 structure Table where
   log : Nat
-  symbol : ByteArray
-  bits : ByteArray
-  base : Array UInt64
+  entry : Vector UInt64 512
   deriving Inhabited
 
-def noTable : Table := ⟨0, Fast.zeroed 512 512, Fast.zeroed 512 512, Array.replicate 512 0⟩
+/-- An entry holds the symbol from bit 40, the number of bits to read in bits 32 to 39, and the base in the low 32. -/
+@[inline] def symbolOf (e : UInt64) : Nat := (e >>> 40).toNat
+@[inline] def bitsOf (e : UInt64) : Nat := ((e >>> 32) &&& 0xFF).toNat
+@[inline] def baseOf (e : UInt64) : UInt64 := e &&& 0xFFFFFFFF
+
+def noTable : Table := ⟨0, Vector.replicate 512 0⟩
+
+theorem state_lt (s : Nat) : s % 512 < 512 := Nat.mod_lt _ (by decide)
 
 /-- Builds the decoding table from normalised counts (`0xFFFF` stands for
 "less than one": such a symbol gets a single state, at the end). -/
 def buildTable (counts : Array UInt16) (log : Nat) : Table := Id.run do
   let size := 512 >>> (9 - log)
   -- (never: a table has from 1 to 512 states, 2 ^ log, and at most 256 symbols)
-  if counts.size > 256 || log > 9 || size == 0 then
-    return noTable
-  let mut symbol := Fast.zeroed 512 512
-  let mut next : Array UInt64 := Array.replicate 256 0
-  let mut high := size - 1
-  for s in [0:counts.size] do
-    if counts[s]! == 0xFFFF then
-      symbol := symbol.set! high s.toUInt8
-      high := high - 1
-      next := next.set! s 1
-    else
-      next := next.set! s counts[s]!.toUInt64
-  -- spread the symbols over the states with a step that visits every state once
-  let step := ((size >>> 1) + (size >>> 3) + 3).toUInt32
-  let mut position : UInt32 := 0
-  for s in [0:counts.size] do
-    if counts[s]! != 0xFFFF then
-      for _ in [0:counts[s]!.toNat] do
-        while position.toNat > high do
+  if h : counts.size ≤ 256 ∧ log ≤ 9 ∧ size ≠ 0 then
+    let mut symbol : Vector UInt8 512 := Vector.replicate 512 0
+    let mut next : Vector UInt64 256 := Vector.replicate 256 0
+    let mut high := size - 1
+    for hc : s in [0:counts.size] do
+      have hs : s < 256 := Nat.lt_of_lt_of_le hc.upper h.1
+      if counts[s]'hc.upper == 0xFFFF then
+        symbol := symbol.set (high % 512) s.toUInt8 (state_lt high)
+        high := high - 1
+        next := next.set s 1 hs
+      else
+        next := next.set s (counts[s]'hc.upper).toUInt64 hs
+    -- spread the symbols over the states with a step that visits every state once
+    let step := ((size >>> 1) + (size >>> 3) + 3).toUInt32
+    let mut position : UInt32 := 0
+    for h : s in [0:counts.size] do
+      if counts[s]'h.upper != 0xFFFF then
+        for _ in [0:(counts[s]'h.upper).toNat] do
+          while position.toNat > high do
+            position := (position + step) % size.toUInt32
+          symbol := symbol.set (position.toNat % 512) s.toUInt8 (state_lt _)
           position := (position + step) % size.toUInt32
-        symbol := symbol.set! position.toNat s.toUInt8
-        position := (position + step) % size.toUInt32
-  let mut bits := Fast.zeroed 512 512
-  let mut base : Array UInt64 := Array.replicate 512 0
-  for u in [0:size] do
-    let s := symbol[u]!.toNat
-    let state := next[s]!
-    next := next.set! s (state + 1)
-    let n := log - highBit state.toNat
-    bits := bits.set! u n.toUInt8
-    -- (a state shifted by its bits is at least `size`)
-    base := base.set! u ((state <<< n.toUInt64) - size.toUInt64)
-  return ⟨log, symbol, bits, base⟩
+    let mut entry : Vector UInt64 512 := Vector.replicate 512 0
+    for h : u in [0:size] do
+      have hu : u < 512 := Nat.lt_of_lt_of_le h.upper (Nat.shiftRight_le _ _)
+      let s := symbol[u]'hu
+      let state := next[s.toNat]'s.toNat_lt
+      next := next.set s.toNat (state + 1) s.toNat_lt
+      let n := log - highBit state.toNat
+      -- (a state shifted by its bits is at least `size`)
+      entry := entry.set u (((state <<< n.toUInt64) - size.toUInt64) ||| (n.toUInt64 <<< 32) ||| (s.toUInt64 <<< 40)) hu
+    return ⟨log, entry⟩
+  else
+    return noTable
 
 /-- A table with a single state that always gives `symbol` and reads no bits. -/
-def rleTable (symbol : UInt8) : Table := { noTable with symbol := noTable.symbol.set! 0 symbol }
+def rleTable (symbol : UInt8) : Table := { noTable with entry := noTable.entry.set 0 (symbol.toUInt64 <<< 40) }
 
 /-- Reads the description of an FSE table: its size, then each symbol's
 normalised count in a variable number of bits. Returns the table and the
@@ -152,7 +160,7 @@ offset just past the description, or `Wire.bad`. -/
 def readTable (b : ByteArray) (start stop maxLog maxSymbol : Nat) : Table × Nat := Id.run do
   if start >= stop then
     return (noTable, Wire.bad)
-  let log := (b[start]!.toNat &&& 15) + 5
+  let log := ((Wire.u8 b start).toNat &&& 15) + 5
   if log > maxLog then
     return (noTable, Wire.bad)
   let mut bit := start * 8 + 4
@@ -214,25 +222,15 @@ def defaultOffsets : Table :=
     0xFFFF, 0xFFFF] 5
 
 -- What the codes for literal lengths and match lengths stand for: a base value and a number of extra bits.
-def literalBase : Array UInt32 := #[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28,
+def literalBase : Vector UInt32 36 := #v[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28,
   32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
-def literalBits : ByteArray := Id.run do
-  let extra : Array Nat := #[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10,
-    11, 12, 13, 14, 15, 16]
-  let mut b := ByteArray.emptyWithCapacity 36
-  for e in extra do
-    b := b.push e.toUInt8
-  return b
-def matchBase : Array UInt32 := #[3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+def literalBits : Vector UInt32 36 := #v[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6,
+  7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+def matchBase : Vector UInt32 53 := #v[3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
   25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099,
   8195, 16387, 32771, 65539]
-def matchBits : ByteArray := Id.run do
-  let extra : Array Nat := #[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-  let mut b := ByteArray.emptyWithCapacity 53
-  for e in extra do
-    b := b.push e.toUInt8
-  return b
+def matchBits : Vector UInt32 53 := #v[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
 
 -- ---------------------------------------------------------------- Huffman
 
@@ -268,8 +266,8 @@ def buildHuffman (stored : ByteArray) : Huffman := Id.run do
   let mut bits := ByteArray.emptyWithCapacity 2048
   for w in [1:log + 1] do
     let length := ((1 : UInt32) <<< (w - 1).toUInt32).toNat
-    for s in [0:weights.size] do
-      if weights[s]!.toNat == w then
+    for h : s in [0:weights.size] do
+      if (weights[s]'h.upper).toNat == w then
         for _ in [0:length] do
           symbol := symbol.push s.toUInt8
           bits := bits.push (log + 1 - w).toUInt8
@@ -279,7 +277,7 @@ def buildHuffman (stored : ByteArray) : Huffman := Id.run do
 def readHuffman (b : ByteArray) (start stop : Nat) : Huffman × Nat := Id.run do
   if start >= stop then
     return (noHuffman, Wire.bad)
-  let header := b[start]!.toNat
+  let header := (Wire.u8 b start).toNat
   let mut weights := ByteArray.emptyWithCapacity 256
   let mut next := start + 1
   if header >= 128 then
@@ -289,7 +287,7 @@ def readHuffman (b : ByteArray) (start stop : Nat) : Huffman × Nat := Id.run do
     if next > stop then
       return (noHuffman, Wire.bad)
     for i in [0:(n + 1) / 2] do
-      let byte := b[start + 1 + i]!
+      let byte := (Wire.u8 b (start + 1 + i)).toUInt8
       weights := weights.push (byte >>> 4)
       if 2 * i + 1 < n then
         weights := weights.push (byte &&& 15)
@@ -309,24 +307,24 @@ def readHuffman (b : ByteArray) (start stop : Nat) : Huffman × Nat := Id.run do
     let mut going := !r.over
     while going && weights.size < 255 do
       -- (the table's states are below 512)
-      let a := s1 &&& 511
-      let c := s2 &&& 511
-      weights := weights.push table.symbol[a]!
-      let n1 := table.bits[a]!.toNat
+      let a := table.entry[s1 % 512]'(state_lt s1)
+      let c := table.entry[s2 % 512]'(state_lt s2)
+      weights := weights.push (symbolOf a).toUInt8
+      let n1 := bitsOf a
       if n1 > r.count && r.at_ == r.start then
         -- the stream is used up: the other state still holds one symbol
-        weights := weights.push table.symbol[c]!
+        weights := weights.push (symbolOf c).toUInt8
         going := false
       else
-        s1 := (table.base[a]! + (r.peek n1).toUInt64).toNat
+        s1 := (baseOf a + (r.peek n1).toUInt64).toNat
         r := r.skip b n1
-        weights := weights.push table.symbol[c]!
-        let n2 := table.bits[c]!.toNat
+        weights := weights.push (symbolOf c).toUInt8
+        let n2 := bitsOf c
         if n2 > r.count && r.at_ == r.start then
-          weights := weights.push table.symbol[s1 &&& 511]!
+          weights := weights.push (symbolOf (table.entry[s1 % 512]'(state_lt s1))).toUInt8
           going := false
         else
-          s2 := (table.base[c]! + (r.peek n2).toUInt64).toNat
+          s2 := (baseOf c + (r.peek n2).toUInt64).toNat
           r := r.skip b n2
   let h := buildHuffman weights
   return (h, if h.log == 0 then Wire.bad else next)
@@ -334,16 +332,18 @@ def readHuffman (b : ByteArray) (start stop : Nat) : Huffman × Nat := Id.run do
 /-- Decodes `count` symbols from the backward stream `b[start, stop)`, appending them to `out`.
 Returns `none` unless the stream is used up exactly. -/
 def huffmanStream (h : Huffman) (b : ByteArray) (start stop count : Nat) (out : ByteArray) : Option ByteArray := Id.run do
-  let mut r := Back.init b start stop
-  let mut o := out
-  for _ in [0:count] do
-    -- (the codes are below 2048)
-    let code := (r.peek h.log).toNat &&& 2047
-    o := o.push h.symbol[code]!
-    r := r.skip b h.bits[code]!.toNat
-  if !r.finished then
-    return none
-  return some o
+  -- (never: every table has 2048 codes)
+  if hs : 2048 ≤ h.symbol.size ∧ 2048 ≤ h.bits.size then
+    let mut r := Back.init b start stop
+    let mut o := out
+    for _ in [0:count] do
+      -- (the codes are below 2048)
+      let code := (r.peek h.log).toNat % 2048
+      o := o.push h.symbol[code]
+      r := r.skip b h.bits[code].toNat
+    if r.finished then
+      return some o
+  return none
 
 -- ---------------------------------------------------------------- decoder
 
@@ -386,24 +386,27 @@ def Decoder.total (d : Decoder) : Nat := d.written.toNat
 def chooseTable (mode : UInt64) (b : ByteArray) (o stop : Nat) (standard : Table) (previous : Option Table)
     (maxLog maxSymbol : Nat) : Table × Nat :=
   if mode == 0 then (standard, o)
-  else if mode == 1 then (if o < stop then (rleTable b[o]!, o + 1) else (noTable, Wire.bad))
+  else if mode == 1 then (if o < stop then (rleTable (Wire.u8 b o).toUInt8, o + 1) else (noTable, Wire.bad))
   else if mode == 2 then readTable b o stop maxLog maxSymbol
   else match previous with
     | some t => (t, o)
     | none => (noTable, Wire.bad)
 
+theorem ring_lt (x n : Nat) (h : 0 < n) : x &&& (n - 1) < n := Nat.lt_of_le_of_lt Nat.and_le_right (Nat.sub_lt h Nat.one_pos)
+
 /-- Decodes one compressed block `b[start, stop)`, appending its output to
 `out`. A copy from earlier output reads this block's own bytes from `out`,
 and anything older from `window`, the ring holding the frame's output up to
 the start of this block. -/
-def Decoder.block (d0 : Decoder) (window : ByteArray) (b : ByteArray) (start stop : Nat) (out0 : ByteArray) : Decoder × ByteArray := Id.run do
+def Decoder.block (d0 : Decoder) (window : ByteArray) (hw : 0 < window.size) (b : ByteArray) (start stop : Nat) (out0 : ByteArray) :
+    Decoder × ByteArray := Id.run do
   let mut d := d0
   let mut out := out0
-  -- (`b` holds the whole block, and inside a frame there is a ring)
-  if start >= stop || stop > b.size || window.size == 0 then
+  -- (`b` holds the whole block)
+  if start >= stop || stop > b.size then
     return (d.fail "truncated block", out)
   -- ---- literals
-  let first := b[start]!.toNat
+  let first := (Wire.u8 b start).toNat
   let kind := first &&& 3
   let format := (first >>> 2) &&& 3
   let mut literals := ByteArray.emptyWithCapacity 131072
@@ -427,7 +430,7 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (b : ByteArray) (start sto
     else
       if o + 1 > stop then
         return (d.fail "literals run past the block", out)
-      let byte := b[o]!
+      let byte := (Wire.u8 b o).toUInt8
       for _ in [0:size.toNat] do
         literals := literals.push byte
       o := o + 1
@@ -481,17 +484,18 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (b : ByteArray) (start sto
       let quarter := (regenerated.toNat + 3) / 4
       if 3 * quarter > regenerated.toNat then
         return (d.fail "corrupt literals", out)
-      let bounds : Array Nat := #[a, a + s1, a + s1 + s2, a + s1 + s2 + s3, finish]
-      for k in [0:4] do
+      let bounds : Vector Nat 5 := #v[a, a + s1, a + s1 + s2, a + s1 + s2 + s3, finish]
+      for h : k in [0:4] do
+        have : k < 4 := h.upper
         let n := if k == 3 then regenerated.toNat - 3 * quarter else quarter
-        match huffmanStream d.huffman b bounds[k]! bounds[k + 1]! n literals with
+        match huffmanStream d.huffman b (bounds[k]'(Nat.lt_succ_of_lt this)) (bounds[k + 1]'(Nat.succ_lt_succ this)) n literals with
         | none => return (d.fail "corrupt literals", out)
         | some decoded => literals := decoded
     o := finish
   -- ---- sequences
   if o >= stop then
     return (d.fail "block has no sequence section", out)
-  let mut count : UInt32 := b[o]!.toUInt32
+  let mut count : UInt32 := (Wire.u8 b o).toUInt32
   o := o + 1
   if count >= 128 then
     if count == 255 then
@@ -510,7 +514,7 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (b : ByteArray) (start sto
   if count != 0 then
     if o >= stop then
       return (d.fail "truncated sequences", out)
-    let modes := b[o]!.toUInt64
+    let modes := Wire.u8 b o
     o := o + 1
     let (ll, o1) := chooseTable (modes >>> 6) b o stop defaultLiteralLengths d.literalLengths 9 35
     if !(Wire.ok o1) then
@@ -534,75 +538,76 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (b : ByteArray) (start sto
     let mut rep3 := d.rep3
     for i in [0:count.toNat] do
       -- (the tables' states are below 512)
-      let l := sl &&& 511
-      let f := so &&& 511
-      let m := sm &&& 511
-      let lcode := ll.symbol[l]!.toNat
-      let ocode := off.symbol[f]!.toNat
-      let mcode := ml.symbol[m]!.toNat
-      if lcode > 35 || mcode > 52 || ocode > 31 then
-        return (d.fail "corrupt sequences", out)
-      -- the extra bits come in this order: offset, match length, literal length
-      let value := (((1 : UInt64) <<< ocode.toUInt64) + (r.peek ocode).toUInt64).toNat
-      r := r.skip b ocode
-      let mbits := matchBits[mcode]!.toNat
-      let length := matchBase[mcode]!.toNat + (r.peek mbits).toNat
-      r := r.skip b mbits
-      let lbits := literalBits[lcode]!.toNat
-      let run := literalBase[lcode]!.toNat + (r.peek lbits).toNat
-      r := r.skip b lbits
-      -- an offset code of 1 to 3 means one of the last three offsets used
-      let mut offset := 0
-      if value > 3 then
-        offset := value - 3
-        rep3 := rep2
-        rep2 := rep1
-        rep1 := offset
-      else
-        let which := if run == 0 then value + 1 else value
-        if which == 1 then
-          offset := rep1
-        else
-          offset := if which == 2 then rep2 else if which == 3 then rep3 else rep1 - 1
-          if which != 2 then
-            rep3 := rep2
+      let le := ll.entry[sl % 512]'(state_lt sl)
+      let oe := off.entry[so % 512]'(state_lt so)
+      let me := ml.entry[sm % 512]'(state_lt sm)
+      let lcode := symbolOf le
+      let ocode := symbolOf oe
+      let mcode := symbolOf me
+      if h : lcode ≤ 35 ∧ mcode ≤ 52 ∧ ocode ≤ 31 then
+        -- the extra bits come in this order: offset, match length, literal length
+        let value := (((1 : UInt64) <<< ocode.toUInt64) + (r.peek ocode).toUInt64).toNat
+        r := r.skip b ocode
+        let mbits := (matchBits[mcode]'(Nat.lt_succ_of_le h.2.1)).toNat
+        let length := (matchBase[mcode]'(Nat.lt_succ_of_le h.2.1)).toNat + (r.peek mbits).toNat
+        r := r.skip b mbits
+        let lbits := (literalBits[lcode]'(Nat.lt_succ_of_le h.1)).toNat
+        let run := (literalBase[lcode]'(Nat.lt_succ_of_le h.1)).toNat + (r.peek lbits).toNat
+        r := r.skip b lbits
+        -- an offset code of 1 to 3 means one of the last three offsets used
+        let mut offset := 0
+        if value > 3 then
+          offset := value - 3
+          rep3 := rep2
           rep2 := rep1
           rep1 := offset
-      -- the states move on, except after the last sequence
-      if i + 1 < count.toNat then
-        let nl := ll.bits[l]!.toNat
-        sl := (ll.base[l]! + (r.peek nl).toUInt64).toNat
-        r := r.skip b nl
-        let nm := ml.bits[m]!.toNat
-        sm := (ml.base[m]! + (r.peek nm).toUInt64).toNat
-        r := r.skip b nm
-        let no := off.bits[f]!.toNat
-        so := (off.base[f]! + (r.peek no).toUInt64).toNat
-        r := r.skip b no
-      if r.over then
+        else
+          let which := if run == 0 then value + 1 else value
+          if which == 1 then
+            offset := rep1
+          else
+            offset := if which == 2 then rep2 else if which == 3 then rep3 else rep1 - 1
+            if which != 2 then
+              rep3 := rep2
+            rep2 := rep1
+            rep1 := offset
+        -- the states move on, except after the last sequence
+        if i + 1 < count.toNat then
+          let nl := bitsOf le
+          sl := (baseOf le + (r.peek nl).toUInt64).toNat
+          r := r.skip b nl
+          let nm := bitsOf me
+          sm := (baseOf me + (r.peek nm).toUInt64).toNat
+          r := r.skip b nm
+          let no := bitsOf oe
+          so := (baseOf oe + (r.peek no).toUInt64).toNat
+          r := r.skip b no
+        if r.over then
+          return (d.fail "corrupt sequences", out)
+        -- execute: some literals, then a copy from earlier output
+        if run > left then
+          return (d.fail "sequences use more literals than the block has", out)
+        out := literals.copySlice (literals.size - left) out out.size run
+        left := left - run
+        let here := out.size - blockStart
+        if offset == 0 || offset > d.windowSize || offset.toUInt64 > before + here.toUInt64 then
+          return (d.fail "a copy reaches before the start of the window", out)
+        -- byte by byte: a copy may overlap what it is writing
+        let mut k := 0
+        if offset > here then
+          -- it starts before this block
+          let old := if offset - here < length then offset - here else length
+          let from_ := before + here.toUInt64 - offset.toUInt64
+          while k < old do
+            out := out.push (window[(from_ + k.toUInt64).toNat &&& mask]'(ring_lt _ _ hw))
+            k := k + 1
+        -- (unless the ring gave all of it, what is left lies in this block)
+        if out.size >= offset then
+          while k < length do
+            out := out.push out[out.size - offset]!
+            k := k + 1
+      else
         return (d.fail "corrupt sequences", out)
-      -- execute: some literals, then a copy from earlier output
-      if run > left then
-        return (d.fail "sequences use more literals than the block has", out)
-      out := literals.copySlice (literals.size - left) out out.size run
-      left := left - run
-      let here := out.size - blockStart
-      if offset == 0 || offset > d.windowSize || offset.toUInt64 > before + here.toUInt64 then
-        return (d.fail "a copy reaches before the start of the window", out)
-      -- byte by byte: a copy may overlap what it is writing
-      let mut k := 0
-      if offset > here then
-        -- it starts before this block
-        let old := if offset - here < length then offset - here else length
-        let from_ := before + here.toUInt64 - offset.toUInt64
-        while k < old do
-          out := out.push window[(from_ + k.toUInt64).toNat &&& mask]!
-          k := k + 1
-      -- (unless the ring gave all of it, what is left lies in this block)
-      if out.size >= offset then
-        while k < length do
-          out := out.push out[out.size - offset]!
-          k := k + 1
     if !r.finished then
       return (d.fail "corrupt sequences", out)
     d := { d with rep1 := rep1, rep2 := rep2, rep3 := rep3 }
@@ -639,10 +644,10 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
             o := o + 8 + (Wire.u32 b (o + 4)).toNat
         else if magic != 0xFD2FB528 then
           d := d.fail "not a Zstandard stream"
-        else if o + 6 > b.size then
+        else if h : o + 6 > b.size then
           waiting := true
         else
-          let descriptor := b[o + 4]!.toNat
+          let descriptor := (b[o + 4]'(by omega)).toNat
           let single := (descriptor >>> 5) &&& 1 == 1
           let sizeFlag := descriptor >>> 6
           let dictionary := descriptor &&& 3
@@ -663,7 +668,7 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
                 else if sizeBytes == 4 then Wire.u32 b at_ else Wire.u64 b at_
               windowSize := if content > 0x8000000 then 0x8000001 else content.toNat
             else
-              let w := b[o + 5]!.toNat
+              let w := (b[o + 5]'(by omega)).toNat
               let base := 1 <<< (10 + (w >>> 3))
               windowSize := base + (base / 8) * (w &&& 7)
             if windowSize > 0x8000000 then
@@ -705,7 +710,8 @@ def Decoder.feed (d0 : Decoder) (chunk : ByteArray) : Decoder × ByteArray := Id
             for _ in [0:size] do
               out := out.push byte
           else
-            let (next, grown) := d.block window b (o + 3) (o + 3 + size) out
+            let (next, grown) := if hw : 0 < window.size then d.block window hw b (o + 3) (o + 3 + size) out
+              else (d.fail "truncated block", out)
             d := next
             out := grown
           -- the block's output goes into the ring (only as much of its end as the ring holds)

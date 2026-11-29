@@ -18,13 +18,13 @@ def nameserver : IO UInt32 := do
   let key := "nameserver".toUTF8
   let mut lineStart := 0
   for i in [0:conf.size + 1] do
-    if i >= conf.size || conf[i]! == 10 then
+    if i >= conf.size || Wire.u8 conf i == 10 then
       if Wire.eqAt conf lineStart key 0 key.size then
         let mut s := lineStart + key.size
-        while s < i && (conf[s]! == 32 || conf[s]! == 9) do
+        while s < i && (Wire.u8 conf s == 32 || Wire.u8 conf s == 9) do
           s := s + 1
         let mut e := s
-        while e < i && conf[e]! != 32 && conf[e]! != 9 && conf[e]! != 13 do
+        while e < i && Wire.u8 conf e != 32 && Wire.u8 conf e != 9 && Wire.u8 conf e != 13 do
           e := e + 1
         let ip := Ip.parseAt conf s e
         if ip != 0 then
@@ -43,10 +43,8 @@ def query (host : String) (id : UInt16) : ByteArray := Id.run do
     q := q.push x
   let mut start := 0
   for i in [0:name.size + 1] do
-    if i >= name.size || name[i]! == 46 then
-      q := q.push (i - start).toUInt8
-      for j in [start:i] do
-        q := q.push name[j]!
+    if i >= name.size || Wire.u8 name i == 46 then
+      q := (q.push (i - start).toUInt8) ++ name.extract start i
       start := i + 1
   q := q.push 0
   for x in #[(0 : UInt8), 1, 0, 1] do
@@ -57,39 +55,48 @@ def query (host : String) (id : UInt16) : ByteArray := Id.run do
 def skipName (b : ByteArray) (o : Nat) : Nat := Id.run do
   let mut p := o
   for _ in [0:128] do
-    if p >= b.size then
+    if h : p < b.size then
+      let len := b[p]
+      if len == 0 then
+        return p + 1
+      if len &&& 0xC0 == 0xC0 then
+        return Wire.adv b p 2
+      p := p + 1 + len.toNat
+    else
       return Wire.bad
-    let len := b[p]!
-    if len == 0 then
-      return p + 1
-    if len &&& 0xC0 == 0xC0 then
-      return Wire.adv b p 2
-    p := p + 1 + len.toNat
   return Wire.bad
+
+/-- The number in the two bytes at `o`, most significant first. -/
+def be16 (b : ByteArray) (o : Nat) (h : o + 1 < b.size) : Nat := (b[o].toNat <<< 8) ||| b[o + 1].toNat
 
 /-- The first A record in a response to query `id`, or 0. -/
 def firstA (b : ByteArray) (id : UInt16) : UInt32 := Id.run do
-  if b.size < 12 || b[0]! != (id >>> 8).toUInt8 || b[1]! != id.toUInt8 then
+  if h : b.size < 12 then
     return 0
-  let qd := (b[4]!.toNat <<< 8) ||| b[5]!.toNat
-  let an := (b[6]!.toNat <<< 8) ||| b[7]!.toNat
-  let mut o := 12
-  for _ in [0:qd] do
-    o := Wire.adv b (skipName b o) 4
-  for _ in [0:an] do
-    o := skipName b o
-    if o > b.size - 10 then
+  else
+    if be16 b 0 (by omega) != id.toNat then
       return 0
-    let ty := (b[o]!.toNat <<< 8) ||| b[o + 1]!.toNat
-    let rdlen := (b[o + 8]!.toNat <<< 8) ||| b[o + 9]!.toNat
-    let rdata := o + 10
-    if rdata + rdlen > b.size then
-      return 0
-    if ty == 1 && rdlen == 4 then
-      return (b[rdata]!.toUInt32 <<< 24) ||| (b[rdata + 1]!.toUInt32 <<< 16) |||
-        (b[rdata + 2]!.toUInt32 <<< 8) ||| b[rdata + 3]!.toUInt32
-    o := rdata + rdlen
-  return 0
+    let qd := be16 b 4 (by omega)
+    let an := be16 b 6 (by omega)
+    let mut o := 12
+    for _ in [0:qd] do
+      o := Wire.adv b (skipName b o) 4
+    for _ in [0:an] do
+      o := skipName b o
+      -- a record: its type, class, time to live, the length of its data, and the data
+      if h : o ≤ b.size - 10 then
+        let ty := be16 b o (by omega)
+        let rdlen := be16 b (o + 8) (by omega)
+        let rdata := o + 10
+        if h : rdlen ≤ b.size - rdata then
+          if h : ty = 1 ∧ rdlen = 4 then
+            return ((be16 b rdata (by omega) <<< 16) ||| be16 b (rdata + 2) (by omega)).toUInt32
+          o := rdata + rdlen
+        else
+          return 0
+      else
+        return 0
+    return 0
 
 /-- Resolves a host name (or dotted-quad literal) to an IPv4 address; 0 on failure. -/
 def resolve (host : String) : IO UInt32 := do

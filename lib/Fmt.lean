@@ -18,10 +18,10 @@ def padRight (s : String) (width : Nat) : String :=
 def thousands (n : UInt64) : String := Id.run do
   let digits := (toString n).toUTF8
   let mut out := ByteArray.emptyWithCapacity (digits.size + digits.size / 3)
-  for i in [0:digits.size] do
+  for h : i in [0:digits.size] do
     if i > 0 && (digits.size - i) % 3 == 0 then
       out := out.push 44
-    out := out.push digits[i]!
+    out := out.push digits[i]
   return String.fromUTF8! out
 
 def two (n : UInt64) : String :=

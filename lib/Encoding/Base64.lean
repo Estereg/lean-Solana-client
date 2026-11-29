@@ -4,19 +4,23 @@ namespace Base64
 
 def alphabet : ByteArray := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toUTF8
 
+theorem alphabet_size : alphabet.size = 64 := by decide
+
+/-- The character for the low six bits of `v`. -/
+def char (v : Nat) : UInt8 := alphabet[v &&& 63]'(Nat.lt_of_le_of_lt Nat.and_le_right (by rw [alphabet_size]; decide))
+
 def encode (b : ByteArray) : String := Id.run do
   let mut out := ByteArray.emptyWithCapacity ((b.size + 2) / 3 * 4)
-  let mut i := 0
-  while i < b.size do
+  for h : i in [0:b.size:3] do
+    have : i < b.size := h.upper
     let have_ := b.size - i
-    let x := b[i]!.toNat
-    let y := (if have_ > 1 then b[i + 1]! else 0).toNat
-    let z := (if have_ > 2 then b[i + 2]! else 0).toNat
-    out := out.push alphabet[x / 4]!
-    out := out.push alphabet[(x % 4) * 16 + y / 16]!
-    out := out.push (if have_ > 1 then alphabet[(y % 16) * 4 + z / 64]! else 61)
-    out := out.push (if have_ > 2 then alphabet[z % 64]! else 61)
-    i := i + 3
+    -- three bytes, four characters of six bits each
+    let n := (b[i].toNat <<< 16) ||| ((if h1 : have_ > 1 then b[i + 1]'(by omega) else 0).toNat <<< 8)
+      ||| (if h2 : have_ > 2 then b[i + 2]'(by omega) else 0).toNat
+    out := out.push (char (n >>> 18))
+    out := out.push (char (n >>> 12))
+    out := out.push (if have_ > 1 then char (n >>> 6) else 61)
+    out := out.push (if have_ > 2 then char n else 61)
   return String.fromUTF8! out
 
 def value (c : UInt8) : Nat :=

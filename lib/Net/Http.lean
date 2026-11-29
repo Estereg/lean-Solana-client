@@ -11,12 +11,18 @@ namespace Http
 Empty when the request is not a well-formed `GET`. The bytes come from the
 network, so they are never turned into a `String`. -/
 def requestPath (req : ByteArray) : ByteArray := Id.run do
-  if req.size < 5 || req[0]! != 71 || req[1]! != 69 || req[2]! != 84 || req[3]! != 32 then
+  if h : req.size < 5 then
     return ByteArray.empty
-  let mut stop := 4
-  while stop < req.size && req[stop]! != 32 && req[stop]! != 63 && req[stop]! != 13 && req[stop]! != 10 do
-    stop := stop + 1
-  return req.extract 4 stop
+  else
+    if req[0] != 71 || req[1] != 69 || req[2] != 84 || req[3] != 32 then
+      return ByteArray.empty
+    let mut stop := 4
+    for h : i in [4:req.size] do
+      let c := req[i]'h.upper
+      if c == 32 || c == 63 || c == 13 || c == 10 then
+        break
+      stop := i + 1
+    return req.extract 4 stop
 
 def isPath (path : ByteArray) (want : String) : Bool := path == want.toUTF8
 

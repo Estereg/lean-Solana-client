@@ -83,60 +83,68 @@ def sub (x y : UInt64) : UInt64 := combine x y true
 
 -- `pow` works in fractions of 256 bits: four 64-bit digits, least first, the last one the whole part.
 
-def wide (m e : UInt64) : Array UInt64 := Id.run do
+abbrev Wide := Vector UInt64 4
+
+def wide (m e : UInt64) : Wide := Id.run do
   let shift := (e - 883).toNat
   let digit := shift / 64
-  let mut w : Array UInt64 := Array.replicate 4 0
+  let mut w : Wide := #v[0, 0, 0, 0]
   -- (what would lie above the four digits is dropped)
-  if digit < 4 then
-    w := w.set! digit (m <<< (shift % 64).toUInt64)
-  if shift % 64 != 0 && digit < 3 then
-    w := w.set! (digit + 1) (m >>> (64 - shift % 64).toUInt64)
+  if h : digit < 4 then
+    w := w.set digit (m <<< (shift % 64).toUInt64)
+  if h : shift % 64 ≠ 0 ∧ digit < 3 then
+    w := w.set (digit + 1) (m >>> (64 - shift % 64).toUInt64)
   return w
 
-def wideAdd (a b : Array UInt64) (minus : Bool) : Array UInt64 := Id.run do
+def wideAdd (a b : Wide) (minus : Bool) : Wide := Id.run do
   let mut r := a
   let mut carry : UInt64 := 0
-  for i in [0:min a.size b.size] do
-    let s := if minus then a[i]! - b[i]! - carry else a[i]! + b[i]! + carry
-    carry := if minus then (if a[i]! < b[i]! || (a[i]! == b[i]! && carry == 1) then 1 else 0)
-      else (if s < a[i]! || (s == a[i]! && carry == 1) then 1 else 0)
-    r := r.set! i s
+  for h : i in [0:4] do
+    have : i < 4 := h.upper
+    let s := if minus then a[i] - b[i] - carry else a[i] + b[i] + carry
+    carry := if minus then (if a[i] < b[i] || (a[i] == b[i] && carry == 1) then 1 else 0)
+      else (if s < a[i] || (s == a[i] && carry == 1) then 1 else 0)
+    r := r.set i s
   return r
 
-def wideMul (a b : Array UInt64) : Array UInt64 := Id.run do
-  let mut r : Array UInt64 := Array.replicate 8 0
-  for i in [0:4] do
+def wideMul (a b : Wide) : Wide := Id.run do
+  let mut r : Vector UInt64 8 := Vector.replicate 8 0
+  for h : i in [0:4] do
+    have : i < 4 := h.upper
     let mut carry : UInt64 := 0
-    for j in [0:4] do
-      let low := a[i]! * b[j]!
-      let s := r[i + j]! + low
+    for h : j in [0:4] do
+      have : j < 4 := h.upper
+      have : i + j < 8 := by omega
+      let low := a[i] * b[j]
+      let s := r[i + j] + low
       let t := s + carry
-      carry := Fast.mulHi a[i]! b[j]! + (if s < low then 1 else 0) + (if t < carry then 1 else 0)
-      r := r.set! (i + j) t
-    r := r.set! (i + 4) carry
-  return #[r[3]!, r[4]!, r[5]!, r[6]!]
+      carry := Fast.mulHi a[i] b[j] + (if s < low then 1 else 0) + (if t < carry then 1 else 0)
+      r := r.set (i + j) t
+    r := r.set (i + 4) carry (by omega)
+  return #v[r[3]'(by decide), r[4]'(by decide), r[5]'(by decide), r[6]'(by decide)]
 
 /-- Division by a small number (below 2³²). -/
-def wideOver (a : Array UInt64) (k : UInt64) : Array UInt64 := Id.run do
+def wideOver (a : Wide) (k : UInt64) : Wide := Id.run do
   let mut r := a
   let mut rest : UInt64 := 0
-  for back in [0:4] do
+  for h : back in [0:4] do
     let i := 3 - back
-    let high := (rest <<< 32) ||| (a[i]! >>> 32)
-    let low := ((high % k) <<< 32) ||| (a[i]! &&& 0xFFFFFFFF)
-    r := r.set! i (((high / k) <<< 32) ||| (low / k))
+    have : i < 4 := by omega
+    let high := (rest <<< 32) ||| (a[i] >>> 32)
+    let low := ((high % k) <<< 32) ||| (a[i] &&& 0xFFFFFFFF)
+    r := r.set i (((high / k) <<< 32) ||| (low / k))
     rest := low % k
   return r
 
-def wideZero (a : Array UInt64) : Bool := a[0]! == 0 && a[1]! == 0 && a[2]! == 0 && a[3]! == 0
+/-- Digit `i`, or zero above the four. -/
+def wideAt (a : Wide) (i : Nat) : UInt64 := if h : i < 4 then a[i] else 0
 
 /-- `x` to the power `y`: as `exp(−y · −ln x)`, both series summed to 190 bits, so that the result is
 the nearest double unless the true value lies within 2⁻¹²⁰ of the middle between two. -/
 def pow (x y : UInt64) : UInt64 := Id.run do
   let (mx, ex) := parts x
   let (my, ey) := parts y
-  let one : Array UInt64 := #[0, 0, 0, 1]
+  let one : Wide := #v[0, 0, 0, 1]
   -- −ln x = u + u²/2 + u³/3 + …, with u = 1 − x
   let u := wideAdd one (wide mx ex) true
   let mut power := u
@@ -147,13 +155,13 @@ def pow (x y : UInt64) : UInt64 := Id.run do
   -- z = y · −ln x, halved until it is below one
   let mut z := wideMul (wide my ey) log
   let mut halvings : UInt64 := 0
-  while z[3]! != 0 do
+  while z[3]'(by decide) != 0 do
     z := wideOver z 2
     halvings := halvings + 1
   -- exp(−z) = 1 − z + z²/2! − …: the terms added and the terms taken away, summed apart
   let mut term := one
   let mut plus := one
-  let mut less : Array UInt64 := #[0, 0, 0, 0]
+  let mut less : Wide := #v[0, 0, 0, 0]
   for k in [1:200] do
     term := wideOver (wideMul term z) k.toUInt64
     if k % 2 == 1 then
@@ -166,17 +174,17 @@ def pow (x y : UInt64) : UInt64 := Id.run do
     r := wideMul r r
   -- its first 64 bits, and whether anything follows them
   let mut top := 3
-  while top > 0 && r[top]! == 0 do
+  while top > 0 && wideAt r top == 0 do
     top := top - 1
-  let mut m := r[top]!
+  let mut m := wideAt r top
   let mut e : UInt64 := 894 + 64 * top.toUInt64
   if m == 0 then
     return 0
-  let mut below := if top == 0 then 0 else r[top - 1]!
+  let mut below := if top == 0 then 0 else wideAt r (top - 1)
   while m >>> 63 == 0 do
     m := (m <<< 1) ||| (below >>> 63)
     below := below <<< 1
     e := e - 1
-  return round m (below != 0 || (top >= 2 && (r[top - 2]! != 0 || (top == 3 && r[0]! != 0)))) e
+  return round m (below != 0 || (top >= 2 && (wideAt r (top - 2) != 0 || (top == 3 && r[0]'(by decide) != 0)))) e
 
 end Double
