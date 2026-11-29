@@ -97,7 +97,7 @@ mutual
 
 /-- One program calling another (`sol_invoke_signed_c`, or `sol_invoke_signed_rust`
 when `rust` is set: the same call with differently laid out arguments). `st` and `mem` are
-the caller's; the result is the state after the callee ran and the caller's
+the caller's; the result is the state after the callee ran (at `depth`) and the caller's
 memory with the callee's changes written back.
 
 The steps mirror Agave's: charge for the call; read the instruction, the
@@ -115,7 +115,7 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
   let plain := input0.plain
   match readCall p mem input callAddr rust, readInfos p mem input infosAddr infosLen rust with
   | some call, some infos =>
-    st := st.charge (call.data.size.toUInt64 / 250 + call.keys.size.toUInt64 * 34 / 250 + infos.size.toUInt64 * 80 / 250)
+    st := st.charge (call.data.size.toUInt64 / 250 + call.refs.size.toUInt64 * 34 / 250 + infos.size.toUInt64 * 80 / 250)
     -- addresses the caller can sign for because it derived them from seeds
     let mut derived : Array ByteArray := Array.emptyWithCapacity 2
     if seedsLen > 16 then
@@ -131,9 +131,9 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
           | none => return (st.stop invalidSeeds "", mem, input)
           | some address => derived := derived.push address
     -- the callee's account references, each checked against what the caller holds
-    let mut metas : Array Meta := Array.emptyWithCapacity call.keys.size
-    for i in [0:call.keys.size] do
-      let key := call.keys[i]!
+    let mut metas : Array Meta := Array.emptyWithCapacity call.refs.size
+    for ref in call.refs do
+      let (key, flags) := ref
       let index := findAccount st.accounts key
       if index == notFound then
         return (st.stop missingAccount (Base58.encode key), mem, input)
@@ -142,8 +142,8 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
       for d in derived do
         if d == key then
           maySign := true
-      let wantSign := call.flags[i]! &&& 2 != 0
-      let wantWrite := call.flags[i]! &&& 4 != 0
+      let wantSign := flags &&& 2 != 0
+      let wantWrite := flags &&& 4 != 0
       if held == 0 then
         return (st.stop missingAccount (Base58.encode key), mem, input)
       if (wantSign && !maySign) || (wantWrite && held &&& 4 == 0) then
@@ -158,23 +158,23 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
       metas := metas.set! i ⟨metas[i]!.index, r &&& 2 != 0, r &&& 4 != 0⟩
     -- the caller may have changed accounts since it started: bring the store up to date
     for i in [0:metas.size] do
-      if !(isRepeat metas i) then
-        let index := metas[i]!.index
+      let index := metas[i]!.index
+      if !(isRepeat metas i) && index < st.accounts.size then
         let account := st.accounts[index]!
         if account.executable then
           st := st.charge (account.data.size.toUInt64 / 250)
         else
           let k := findInfo infos account.key
-          if k == notFound then
+          if k >= infos.size then
             return (st.stop missingAccount (Base58.encode account.key), mem, input)
           let info := infos[k]!
-          st := st.charge (info.dataLen / 250)
+          st := { st with units := st.units + info.dataLen / 250 }
           -- Usually the caller has changed nothing since the account was last brought up to date, and
           -- its view holds exactly what the account does: seen by comparing in place, nothing copied.
           if info.dataLen == account.data.size.toUInt64 && account.owner.size == 32
               && holds p mem plain info.lamportsAddr (Wire.putU64 (ByteArray.emptyWithCapacity 8) account.lamports)
               && holds p mem plain info.ownerAddr account.owner && holds p mem plain info.dataAddr account.data then
-            if account.data.size > entry[index]!.data.size + maxGrowth then
+            if account.data.size > (accountOf entry index).data.size + maxGrowth then
               return (st.stop invalidRealloc "", mem, input)
           else match readBytes p mem plain info.lamportsAddr 8, readBytes p mem plain info.ownerAddr 32,
               readBytes p mem plain info.dataAddr info.dataLen with
@@ -183,7 +183,7 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
             let why := changeError callerId (rights callerMetas index &&& 4 != 0) account lamports owner data
             if why != "" then
               return (st.stop accountRule why, mem, input)
-            if data.size > entry[index]!.data.size + maxGrowth then
+            if data.size > (accountOf entry index).data.size + maxGrowth then
               return (st.stop invalidRealloc "", mem, input)
             st := { st with accounts := st.accounts.set! index { account with lamports := lamports, owner := owner, data := data } }
           | _, _, _ => return (st.stop accessViolation "an account view points outside the caller's memory", mem, input)
@@ -191,17 +191,20 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
       return ({ st with units := m.budget, status := meterExceeded }, mem, input)
     -- run the callee
     let handed := st.accounts
-    st := execute m st call.programId metas call.data (depth + 1)
+    st := execute m st call.programId metas call.data depth
     if st.status != finished then
       return (st, mem, input)
     -- what the callee changed becomes visible in the caller's memory
     for i in [0:metas.size] do
       let index := metas[i]!.index
-      let account := st.accounts[index]!
+      let account := accountOf st.accounts index
       if !(isRepeat metas i) && metas[i]!.writable && !account.executable then
-        let info := infos[findInfo infos account.key]!
+        let k := findInfo infos account.key
+        if k >= infos.size then
+          return (st.stop missingAccount (Base58.encode account.key), mem, input)
+        let info := infos[k]!
         let size := account.data.size.toUInt64
-        if account.data.size > entry[index]!.data.size + maxGrowth then
+        if account.data.size > (accountOf entry index).data.size + maxGrowth then
           return (st.stop invalidRealloc "", mem, input)
         let balanceAt := writable p plain info.lamportsAddr 8
         let ownerAt := writable p plain info.ownerAddr 32
@@ -210,7 +213,7 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
         if !(Wire.ok balanceAt) || !(Wire.ok ownerAt) || !(Wire.ok dataAt) then
           return (st.stop accessViolation "an account view points outside the caller's memory", mem, input)
         -- (an account the callee left as it was handed over is in the caller's memory already)
-        let was := handed[index]!
+        let was := accountOf handed index
         if account.lamports != was.lamports || account.owner != was.owner || account.data != was.data then
           mem := storeAt mem balanceAt 8 account.lamports
           mem := account.owner.copySlice 0 mem ownerAt 32
@@ -219,8 +222,7 @@ partial def invoke (m : Machine) (st0 : State) (callerId : ByteArray) (callerMet
         let start := if info.dataAddr >>> 32 == 4 then (info.dataAddr &&& 0xFFFFFFFF).toNat else 0
         let reached := input.present start
         input := input.resized start account.data.size (if rights callerMetas index &&& 4 == 0 then 1 else if account.owner != callerId then 2 else 0)
-        for k in [account.data.size:(if reached > info.dataLen.toNat then reached else info.dataLen.toNat)] do
-          mem := mem.set! (dataAt + k) 0
+        mem := fill mem dataAt account.data.size (if reached > info.dataLen.toNat then reached else info.dataLen.toNat) 0
         if size != info.dataLen then
           -- the account was resized: update both places its length is kept
           let lenInView := writable p plain info.lenAddr 8
@@ -247,7 +249,7 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
   let mut entrySum : UInt64 := 0
   for i in [0:metas.size] do
     if !(isRepeat metas i) then
-      entrySum := entrySum + entry[metas[i]!.index]!.lamports
+      entrySum := entrySum + (accountOf entry metas[i]!.index).lamports
   if programId == systemProgram || programId == computeBudgetProgram || programId == loaderId || programId == loaderV1
       || programId == loaderV2 || programId == voteProgram || programId == zkProofProgram then
     -- built into the runtime. The compute budget program's work is done before the transaction runs, and the
@@ -262,13 +264,16 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
       return { after with units := m.budget, status := meterExceeded }
     return after
   let which := m.find programId
-  if which == notFound then
+  if which >= m.programs.size then
     return st0.stop unknownProgram (Base58.encode programId)
-  if m.programs[which]!.error != "" then
-    return st0.stop unsupportedInstruction m.programs[which]!.error
-  if m.clock.slot < m.programs[which]!.since then
-    return refused st0 "UnsupportedProgramId"
   let loaded : Program := m.programs[which]!
+  if loaded.error != "" then
+    return st0.stop unsupportedInstruction loaded.error
+  if m.clock.slot < loaded.since then
+    return refused st0 "UnsupportedProgramId"
+  -- (the bank lets a transaction ask for at most 256 KiB)
+  if m.heap > 262144 then
+    return refused st0 "InvalidInstructionData"
   let p : Program := { loaded with heap := m.heap }
   let ⟨accounts0, units0, logs0, returnData0, _, _, _, trace0⟩ := st0
   let mut accounts := accounts0
@@ -282,7 +287,8 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
   -- The program's memory: stack, heap, then its input. The stack and the heap start as zeros, and the
   -- input is written straight after them.
   let packedInput := if p.packed then serializePacked accounts metas data programId else ByteArray.empty
-  let mut mem := Fast.zeroed (stackBytes + p.heap) (stackBytes + p.heap + (if p.packed then packedInput.size else serializedSize accounts metas data) + 64)
+  let inputSize := if p.packed then packedInput.size.toUInt64 else serializedSize accounts metas data
+  let mut mem := Fast.zeroed (stackBytes + p.heap) ((stackBytes + p.heap).toUInt64 + inputSize + 64).toNat
   mem := if p.packed then mem ++ packedInput else serializeOnto mem accounts metas data programId
   let mut input : Input := ⟨mem.size - (stackBytes + p.heap), zonesOf accounts metas programId p.packed⟩
   -- The registers, and after them what the program's translation into machine code keeps (`Jit`: the
@@ -300,12 +306,12 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
   regs := regs.set! 10 (stackStart + (if ownStack then stackBytes else frameBytes).toUInt64)
   -- how much of the heap the old allocation call has handed out
   let mut allocated : UInt64 := 0
-  -- (saved r6..r9, frame pointer and return address of every active call are in `regs` from `frames` on)
-  let frames := Jit.cFrames
-  let mut calls := 0
+  -- (saved r6..r9, frame pointer and return address of every active call are in `regs`, at `Jit.frame`)
+  let mut calls : UInt64 := 0
   let mut pc := Fast.hotNat p.entry
   let code := p.code
-  let count := p.count
+  -- (as long as `p.count`: a word, a system call and a callee for each instruction)
+  let count := min code.size (min p.syscalls.size p.calls.size)
   let heapSize := p.heap
   let mut status := finished
   let mut r0 : UInt64 := 0
@@ -322,16 +328,20 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
     -- (of the input, the translation is given one stretch at a time: the one last used)
     regs := Jit.window regs heapSize (input.stretch 0)
   repeat
-    if native != 0 then
-      if pc < count then
-        if starts[pc]! != 0 then
-          regs := ((regs.set! Jit.cPc pc.toUInt64).set! Jit.cUnits units).set! Jit.cCalls calls.toUInt64
-          let (cpu, memory) := Fast.run native regs mem p.elf
-          regs := cpu
-          mem := memory
-          pc := regs[Jit.cPc]!.toNat
-          units := regs[Jit.cUnits]!
-          calls := regs[Jit.cCalls]!.toNat
+    -- (`starts` has an entry for each instruction and a last one, 0, past them)
+    if native != 0 && pc < starts.size then
+      if starts[pc]! != 0 then
+        regs := ((regs.set! Jit.cPc pc.toUInt64).set! Jit.cUnits units).set! Jit.cCalls calls
+        let (cpu, memory) := Fast.run native regs mem p.elf
+        regs := cpu
+        mem := memory
+        -- (the translation changes words of `cpu`, never how many there are)
+        if regs.size != Jit.cpuWords then
+          status := runtimeError
+          break
+        pc := regs[Jit.cPc]!.toNat
+        units := regs[Jit.cUnits]!
+        calls := regs[Jit.cCalls]!
     if units >= budget then
       status := budgetExceeded
       break
@@ -356,7 +366,7 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
     if v2 && (cls == 4 || cls == 7) && (op == 0x20 || op == 0x30 || op == 0x80 || op == 0x90) then
       -- from v2 the memory instructions use the encodings multiply, divide, negate and modulo had:
       -- loads in the 32-bit class, stores in the 64-bit class, 1, 2, 4 or 8 bytes
-      let size := if op == 0x20 then 1 else if op == 0x30 then 2 else if op == 0x80 then 4 else 8
+      let size := if op == 0x90 then 8 else if op == 0x80 then 4 else if op == 0x30 then 2 else 1
       if cls == 4 && opc &&& 8 == 0 then
         status := unsupportedInstruction
         break
@@ -428,7 +438,7 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
       let a := regs[dst]!
       if opc == 0xdc || (opc == 0xd4 && !v2) then
         -- byte order: `le` truncates, `be` also swaps
-        let bytes := if imm32 == 16 then 2 else if imm32 == 32 then 4 else if imm32 == 64 then 8 else 0
+        let bytes := if imm32 == 64 then 8 else if imm32 == 32 then 4 else if imm32 == 16 then 2 else 0
         if bytes == 0 then
           status := unsupportedInstruction
           break
@@ -455,34 +465,40 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
         next := (next.toUInt64 + off).toNat
       else if opc == 0x95 then
         if calls == 0 then
+          -- the end of the program: anything but 0 in r0 is the error it returns
+          if regs[0]! != 0 then
+            status := programFailed
+            r0 := regs[0]!
           break
         -- return from a call inside the program
         calls := calls - 1
+        let saved := Jit.frame calls
         for k in [0:4] do
-          regs := regs.set! (6 + k) regs[frames + calls * 6 + k]!
-        regs := regs.set! 10 regs[frames + calls * 6 + 4]!
-        next := regs[frames + calls * 6 + 5]!.toNat
+          regs := regs.set! (6 + k) regs[saved + k]!
+        regs := regs.set! 10 regs[saved + 4]!
+        next := regs[saved + 5]!.toNat
       else if opc == 0x8d || (opc == 0x85 && p.syscalls[pc]! == 0) then
         -- call a function of the program: by symbol, by relative offset, or (callx) through a register,
         -- which the instruction names in a different field in each version
-        let through := if v2 then src else if v3 then dst else (imm32 &&& 15).toNat
+        let through := ((if v2 then word >>> 12 else if v3 then word >>> 8 else imm32) &&& 15).toNat
         if (opc == 0x8d && through > 10) || (v3 && opc == 0x85 && src != 1) then
           status := unsupportedInstruction
           break
         let target := if opc == 0x8d then (regs[through]! - p.textAddr) / 8
           else if !v3 && p.calls[pc]! != 0 then p.calls[pc]! - 1
           else next.toUInt64 + imm
+        let saved := Jit.frame calls
         for k in [0:4] do
-          regs := regs.set! (frames + calls * 6 + k) regs[6 + k]!
-        regs := regs.set! (frames + calls * 6 + 4) regs[10]!
-        regs := regs.set! (frames + calls * 6 + 5) next.toUInt64
+          regs := regs.set! (saved + k) regs[6 + k]!
+        regs := regs.set! (saved + 4) regs[10]!
+        regs := regs.set! (saved + 5) next.toUInt64
         calls := calls + 1
-        if calls == maxDepth then
+        if calls == maxDepth.toUInt64 then
           status := callDepthExceeded
           break
         if !ownStack then
           regs := regs.set! 10 (regs[10]! + frameBytes.toUInt64)
-        if target >= p.count.toUInt64 then
+        if target >= count.toUInt64 then
           status := executionOverrun
           break
         next := target.toNat
@@ -530,8 +546,7 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
           input := grownFor input a1 a3
           let dest := writable p input a1 a3
           if Wire.ok dest then
-            for i in [0:a3.toNat] do
-              mem := mem.set! (dest + i) a2.toUInt8
+            mem := fill mem dest 0 a3.toNat a2.toUInt8
           else
             let (how, code, what) := refusal input a1 a3.toNat true
             status := how
@@ -545,7 +560,7 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
           | some x, some y =>
             if Wire.ok dest then
               let mut diff : UInt64 := 0
-              for i in [0:x.size] do
+              for i in [0:min x.size y.size] do
                 if x[i]! != y[i]! then
                   diff := (x[i]!.toUInt64 - y[i]!.toUInt64) &&& 0xFFFFFFFF
                   break
@@ -590,28 +605,32 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
           if a1 <= 1 && a2 <= 2 then
             units := units + (if a1 == 0 then (if a2 == 0 then 473 else if a2 == 1 then 475 else 2177) else if a2 == 0 then 521 else if a2 == 1 then 519 else 2208)
             let dest := writable p input regs[5]! 32
-            match readBytes p mem input a3 32, readBytes p mem input regs[4]! 32 with
-            | some left, some right =>
-              if !(Wire.ok dest) then
-                status := accessViolation
-              else if a2 == 2 then
-                -- a scalar (which must be reduced) times a point
-                match curvePoint a1 right with
-                | none => result := 1
-                | some point =>
-                  if !(Ed25519.scIsCanonical left) then
-                    result := 1
-                  else
-                    let zero := zeros ByteArray.empty 32
-                    let product := Ed25519.doubleScalarMul left (Ed25519.Point.table point) zero (Ed25519.Point.table point)
-                    mem := (curveBytes a1 product).copySlice 0 mem dest 32
-              else
-                match curvePoint a1 left, curvePoint a1 right with
-                | some x, some y =>
-                  let sum := Ed25519.Point.add x (if a2 == 1 then Ed25519.Point.neg y else y)
-                  mem := (curveBytes a1 sum).copySlice 0 mem dest 32
-                | _, _ => result := 1
-            | _, _ => status := accessViolation
+            -- (one operand at a time: leanc reads an arm written after a nested match as that match's own)
+            match readBytes p mem input a3 32 with
+            | none => status := accessViolation
+            | some left =>
+              match readBytes p mem input regs[4]! 32 with
+              | none => status := accessViolation
+              | some right =>
+                if !(Wire.ok dest) then
+                  status := accessViolation
+                else if a2 == 2 then
+                  -- a scalar (which must be reduced) times a point
+                  match curvePoint a1 right with
+                  | none => result := 1
+                  | some point =>
+                    if !(Ed25519.scIsCanonical left) then
+                      result := 1
+                    else
+                      let zero := zeros ByteArray.empty 32
+                      let product := Ed25519.doubleScalarMul left (Ed25519.Point.table point) zero (Ed25519.Point.table point)
+                      mem := (curveBytes a1 product).copySlice 0 mem dest 32
+                else
+                  match curvePoint a1 left, curvePoint a1 right with
+                  | some x, some y =>
+                    let sum := Ed25519.Point.add x (if a2 == 1 then Ed25519.Point.neg y else y)
+                    mem := (curveBytes a1 sum).copySlice 0 mem dest 32
+                  | _, _ => result := 1
           else
             status := unsupportedSyscall
             detail := s!"curve {a1}, operation {a2} of sol_curve_group_op is not provided"
@@ -856,21 +875,20 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
           units := units + 100
           let mut found := notFound
           let mut seen : UInt64 := 0
-          let mut k := trace.size
-          while k > 0 do
-            k := k - 1
+          -- (from the newest back, as far as the instruction that called this one)
+          for j in [0:trace.size] do
+            let k := trace.size - 1 - j
             if trace[k]!.depth < depth then
-              k := 0
-            else if trace[k]!.depth == depth then
+              break
+            if trace[k]!.depth == depth then
               if a1 + 1 == seen then
                 found := k
-                k := 0
-              else
-                seen := seen + 1
-          if found != notFound then
+                break
+              seen := seen + 1
+          if found < trace.size then
             let frame := trace[found]!
             let header := writable p input a2 16
-            if !(Wire.ok header) then
+            if header > mem.size then
               status := accessViolation
             else if Wire.u64 mem header == frame.data.size.toUInt64 && Wire.u64 mem (header + 8) == frame.metas.size.toUInt64 then
               let idAt := writable p input a3 32
@@ -879,11 +897,11 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
               if Wire.ok idAt && Wire.ok dataAt && Wire.ok metasAt then
                 mem := frame.program.copySlice 0 mem idAt 32
                 mem := frame.data.copySlice 0 mem dataAt frame.data.size
-                for j in [0:frame.metas.size] do
-                  let mt := frame.metas[j]!
-                  mem := accounts[mt.index]!.key.copySlice 0 mem (metasAt + 34 * j) 32
-                  mem := mem.set! (metasAt + 34 * j + 32) (if mt.signer then 1 else 0)
-                  mem := mem.set! (metasAt + 34 * j + 33) (if mt.writable then 1 else 0)
+                -- each account: its address, whether it signs, whether it is writable
+                let mut list := ByteArray.emptyWithCapacity (34 * frame.metas.size)
+                for mt in frame.metas do
+                  list := ((list ++ (accountOf accounts mt.index).key).push (if mt.signer then 1 else 0)).push (if mt.writable then 1 else 0)
+                mem := list.copySlice 0 mem metasAt list.size
               else
                 status := accessViolation
             else
@@ -917,13 +935,13 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
               if Wire.ok dest && Wire.ok bumpDest then
                 mem := address.copySlice 0 mem dest 32
                 if id == sysFindAddress then
-                  mem := mem.set! bumpDest bump.toUInt8
+                  mem := storeAt mem bumpDest 1 bump
               else
                 status := accessViolation
           | _, _ => status := accessViolation
         else if id == sysInvoke || id == sysInvokeRust then
           let (after, memAfter, inputAfter) := invoke m ⟨accounts, units, logs, returnData, finished, 0, "", trace⟩ programId metas entry
-            p mem input a1 a2 a3 regs[4]! regs[5]! depth (id == sysInvokeRust)
+            p mem input a1 a2 a3 regs[4]! regs[5]! (depth + 1) (id == sysInvokeRust)
           mem := memAfter
           input := inputAfter
           if native != 0 then
@@ -967,13 +985,13 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
           next := (next.toUInt64 + off).toNat
     else if opc == 0x18 && !v2 then
       -- load a 64-bit constant: two instruction slots
-      let upper := if pc + 1 < p.count then code[pc + 1]! >>> 32 else Wire.u32 p.elf (p.textOff + pc * 8 + 12)
+      let upper := if pc + 1 < count then code[pc + 1]! >>> 32 else Wire.u32 p.elf (p.textOff + pc * 8 + 12)
       regs := regs.set! dst (imm32 ||| (upper <<< 32))
       next := pc + 2
     else if !v2 && (cls == 1 || cls == 2 || cls == 3) then
       -- memory: load (1), store immediate (2), store register (3); width in bits 3-4
       let width := opc &&& 0x18
-      let size := if width == 0x00 then 4 else if width == 0x08 then 2 else if width == 0x10 then 1 else 8
+      let size := if width == 0x18 then 8 else if width == 0x00 then 4 else if width == 0x08 then 2 else 1
       if opc &&& 0xe0 != 0x60 then
         status := unsupportedInstruction
         break
@@ -1000,23 +1018,27 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
     else
       status := unsupportedInstruction
       break
+    -- (the registers keep their number; said once an instruction, this shows every use of one to be inside)
+    if regs.size != Jit.cpuWords then
+      status := runtimeError
+      break
     pc := next
   if status == unsupportedInstruction && detail == "" then
     detail := s!"at instruction {pc}"
-  if status == finished && regs[0]! != 0 then
-    status := programFailed
-    r0 := regs[0]!
   if status == finished then
     -- the program is done: take its changes to the accounts, if the rules allow them
     let mut o := stackBytes + p.heap + 8
     let mut sum : UInt64 := 0
     for i in [0:metas.size] do
+      let index := metas[i]!.index
       if status == finished then
-        if isRepeat metas i then
+        if o > mem.size || index >= accounts.size || index >= entry.size then
+          -- (never: the input was laid out from these accounts, in this memory)
+          status := missingAccount
+        else if isRepeat metas i then
           o := o + (if p.packed then 1 else 8)
         else if p.packed then
           -- the first loader's layout: balance and data can change, size and owner cannot
-          let index := metas[i]!.index
           let account := accounts[index]!
           let was := entry[index]!.data.size
           if Wire.u64 mem (o + 43) != was.toUInt64 then
@@ -1033,7 +1055,6 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
               sum := sum + lamports
           o := o + was + 92
         else
-          let index := metas[i]!.index
           let account := accounts[index]!
           let was := entry[index]!.data.size
           let len := Wire.u64 mem (o + 80)
