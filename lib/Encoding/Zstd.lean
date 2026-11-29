@@ -603,8 +603,10 @@ def Decoder.block (d0 : Decoder) (window : ByteArray) (hw : 0 < window.size) (b 
             k := k + 1
         -- (unless the ring gave all of it, what is left lies in this block)
         if out.size >= offset then
-          while k < length do
-            out := out.push out[out.size - offset]!
+          let mut src := out.size - offset
+          while h : k < length ∧ src < out.size do
+            out := out.push out[src]
+            src := src + 1
             k := k + 1
       else
         return (d.fail "corrupt sequences", out)
