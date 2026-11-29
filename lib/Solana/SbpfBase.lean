@@ -165,14 +165,16 @@ def syscallId (b : ByteArray) (o : Nat) : UInt64 :=
 /-- `mem` with the low `size` bytes of `v` written at `idx`, least significant first; unchanged if they do
 not all lie inside it. -/
 def storeAt (mem : ByteArray) (idx size : Nat) (v : UInt64) : ByteArray :=
-  if idx > mem.size || size > mem.size - idx then mem
+  if h : idx > mem.size ∨ size > mem.size - idx then mem
   else if size == 8 then Fast.put64 mem idx v
   else if size == 4 then Fast.put32 mem idx v
   else if size == 2 then Fast.put16 mem idx v
+  else if h1 : size = 1 then mem.set idx v.toUInt8 (by omega)
   else Id.run do
     let mut m := mem
     for i in [0:size] do
-      m := m.set! (idx + i) (v >>> (8 * i).toUInt64).toUInt8
+      if hi : idx + i < m.size then
+        m := m.set (idx + i) (v >>> (8 * i).toUInt64).toUInt8 hi
     return m
 
 /-- `b` with the bytes from `at_ + low` up to `at_ + high` set to `v`; unchanged if they do not all lie
@@ -182,7 +184,8 @@ def fill (b : ByteArray) (at_ low high : Nat) (v : UInt8) : ByteArray := Id.run 
     return b
   let mut out := b
   for k in [low:high] do
-    out := out.set! (at_ + k) v
+    if hk : at_ + k < out.size then
+      out := out.set (at_ + k) v hk
   return out
 
 /-- A loaded program. `syscalls[pc]` is the system call made by the `call`
@@ -353,8 +356,8 @@ def loadStrict (elf : ByteArray) : Program := Id.run do
   let entry := Wire.u64 elf 24
   if entry < programStart || (entry - programStart) % 8 != 0 || (entry - programStart) / 8 >= count.toUInt64 then
     return Program.failed elf "entry point is outside the code"
-  let mut syscalls : Array UInt64 := Array.replicate count 0
-  for pc in [0:count] do
+  let mut syscalls := Vector.replicate count (0 : UInt64)
+  for hp : pc in [0:count] do
     let o := textOff + 8 * pc
     if Wire.u8 elf o == 0x85 && Wire.u8 elf (o + 1) >>> 4 == 0 then
       let id := syscallByHash (Wire.u32 elf (o + 4))
@@ -368,11 +371,11 @@ def loadStrict (elf : ByteArray) : Program := Id.run do
         if which.length > 60 then
           return Program.failed elf s!"the program makes a system call this machine does not provide ({which})"
         -- remembered by its hash, so that a call to it can say which it was
-        syscalls := syscalls.set! pc (0x100000000 + Wire.u32 elf (o + 4))
+        syscalls := syscalls.set pc (0x100000000 + Wire.u32 elf (o + 4)) hp.upper
       else
-        syscalls := syscalls.set! pc id
+        syscalls := syscalls.set pc id hp.upper
   let code := instructionWords elf textOff count
-  return ⟨elf, textOff, count, 0, roSize, ((entry - programStart) / 8).toNat, syscalls, Array.replicate count 0, "", 32768,
+  return ⟨elf, textOff, count, 0, roSize, ((entry - programStart) / 8).toNat, syscalls.toArray, Array.replicate count 0, "", 32768,
     3, roOff, programStart, 0, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
 
 /-- Parses and relocates an sBPF ELF file as written by Solana toolchains. Versions 0 to 2 share
@@ -420,8 +423,8 @@ def parse (image : ByteArray) : Program := Id.run do
   let entryAddr := Wire.u64 elf 24
   if entryAddr < text.addr || entryAddr >= text.addr + text.size.toUInt64 || (entryAddr - text.addr) % 8 != 0 then
     return Program.failed elf "entry point is outside .text"
-  let mut syscalls : Array UInt64 := Array.replicate count 0
-  let mut calls : Array UInt64 := Array.replicate count 0
+  let mut syscalls := Vector.replicate count (0 : UInt64)
+  let mut calls := Vector.replicate count (0 : UInt64)
   let rel := findSection elf shoff shnum strOff ".rel.dyn"
   let syms := findSection elf shoff shnum strOff ".dynsym"
   let names := findSection elf shoff shnum strOff ".dynstr"
@@ -451,16 +454,16 @@ def parse (image : ByteArray) : Program := Id.run do
         let moved := if va < programStart then va + programStart else va
         elf := storeAt elf (site + 4) 4 moved
         elf := storeAt elf (site + 12) 4 (moved >>> 32)
-      else if kind == 10 && inText && sym < (syms.size / 24).toUInt64 then
+      else if h : kind == 10 ∧ site >= text.off ∧ pc < count ∧ sym < (syms.size / 24).toUInt64 then
         -- R_BPF_64_32: a call by name, to a function of the program or to a system call
         let symInfo := Wire.u8 elf (syms.off + 24 * sym.toNat + 4)
         let nameOff := (Wire.u32 elf (syms.off + 24 * sym.toNat)).toNat
         if symInfo &&& 15 == 2 && symValue >= text.addr && symValue < text.addr + text.size.toUInt64 then
-          calls := calls.set! pc ((symValue - text.addr) / 8 + 1)
+          calls := calls.set pc ((symValue - text.addr) / 8 + 1) h.2.2.1
         else if nameOff < names.size then
-          syscalls := syscalls.set! pc (syscallId elf (names.off + nameOff))
+          syscalls := syscalls.set pc (syscallId elf (names.off + nameOff)) h.2.2.1
   let code := instructionWords elf text.off count
-  return ⟨elf, text.off, count, roLow, roHigh, ((entryAddr - text.addr) / 8).toNat, syscalls, calls, "", 32768,
+  return ⟨elf, text.off, count, roLow, roHigh, ((entryAddr - text.addr) / 8).toNat, syscalls.toArray, calls.toArray, "", 32768,
     version.toNat, roLow, programStart + text.off.toUInt64, 1, 0, false, 0, code, tidyWords code, 0, ByteArray.empty, 0⟩
 
 /-- A point of Curve25519 from its 32 bytes, written the Edwards way (0) or the Ristretto way (1); and back. -/
@@ -526,7 +529,7 @@ def before (i : Input) (off : Nat) : Nat := Id.run do
   while low < high do
     let mid := (low + high) / 2
     -- (`mid < count` always holds: written out, it shows that `4 * mid` and `mid + 1` stay small)
-    if mid < count && i.zones[4 * mid]!.toNat <= off then
+    if (if h : mid < count then (i.zones[4 * mid]'(by omega)).toNat <= off else false) then
       low := mid + 1
     else
       high := mid
@@ -539,48 +542,53 @@ def allows (i : Input) (off len : Nat) (write : Bool) : Bool :=
   let count := i.zones.size / 4
   let stop := (off + len).toUInt64
   if off + len > i.len then false
-  else if i.zones.size < 4 then true
+  else if h0 : i.zones.size < 4 then true
   else
     let k := i.before off
-    if k >= count then stop <= i.zones[0]!
-    else
-      let start := i.zones[4 * k]!
-      if off.toUInt64 < start + i.zones[4 * k + 2]! then
-        stop <= start + i.zones[4 * k + 1]! && !(write && i.zones[4 * k + 3]! != 0)
-      else stop <= (if k + 1 < count then i.zones[4 * k + 4]! else i.len.toUInt64)
+    if h : k < count then
+      let start := i.zones[4 * k]'(by omega)
+      if off.toUInt64 < start + i.zones[4 * k + 2]'(by omega) then
+        stop <= start + i.zones[4 * k + 1]'(by omega) && !(write && i.zones[4 * k + 3]'(by omega) != 0)
+      else stop <= (if h1 : k + 1 < count then i.zones[4 * k + 4]'(by omega) else i.len.toUInt64)
+    else stop <= i.zones[0]'(by omega)
 
 /-- Before a write of `len` bytes at `off`: an account the program may change gets all its room, if the write reaches into it. -/
 def grown (i : Input) (off len : Nat) : Input := Id.run do
-  let mut zones := i.zones
-  for k in [0:zones.size / 4] do
-    let start := zones[4 * k]!
-    if zones[4 * k + 3]! == 0 && off.toUInt64 < start + zones[4 * k + 2]! && (off + len).toUInt64 > start + zones[4 * k + 1]! then
-      zones := zones.set! (4 * k + 1) (if zones[4 * k + 2]! < 10485760 then zones[4 * k + 2]! else 10485760)
-  return ⟨i.len, zones⟩
+  let mut zones : Vector UInt64 i.zones.size := ⟨i.zones, rfl⟩
+  for hk : k in [0:i.zones.size / 4] do
+    have : k < i.zones.size / 4 := hk.upper
+    let start := zones[4 * k]'(by omega)
+    if zones[4 * k + 3]'(by omega) == 0 && off.toUInt64 < start + zones[4 * k + 2]'(by omega) && (off + len).toUInt64 > start + zones[4 * k + 1]'(by omega) then
+      zones := zones.set (4 * k + 1) (if zones[4 * k + 2]'(by omega) < 10485760 then zones[4 * k + 2]'(by omega) else 10485760) (by omega)
+  return ⟨i.len, zones.toArray⟩
 
 /-- After a call to another program: the account whose data starts at `start` has `size` bytes of it,
 and may or may not be changed (`may` as in `zones`: the call can have given it another owner). -/
 def resized (i : Input) (start size : Nat) (may : UInt64) : Input :=
   let k := i.before start
-  if k < i.zones.size / 4 && i.zones[4 * k]!.toNat == start then ⟨i.len, (i.zones.set! (4 * k + 1) size.toUInt64).set! (4 * k + 3) may⟩ else i
+  if h : k < i.zones.size / 4 then
+    if (i.zones[4 * k]'(by omega)).toNat == start then
+      ⟨i.len, (i.zones.set (4 * k + 1) size.toUInt64 (by omega)).set (4 * k + 3) may (by simp only [Array.size_set]; omega)⟩
+    else i
+  else i
 
 /-- How much of the data starting at `start` is there (0 if no account's data starts there). -/
 def present (i : Input) (start : Nat) : Nat :=
   let k := i.before start
-  if k < i.zones.size / 4 && i.zones[4 * k]!.toNat == start then i.zones[4 * k + 1]!.toNat else 0
+  if h : k < i.zones.size / 4 then (if (i.zones[4 * k]'(by omega)).toNat == start then (i.zones[4 * k + 1]'(by omega)).toNat else 0) else 0
 
 /-- The stretch that holds offset `off`: where it starts, how long it is, and whether it may be written. -/
 def stretch (i : Input) (off : Nat) : Nat × Nat × Bool :=
   let count := i.zones.size / 4
-  if i.zones.size < 4 then (0, i.len, true)
+  if h0 : i.zones.size < 4 then (0, i.len, true)
   else
     let k := i.before off
-    if k >= count then (0, i.zones[0]!.toNat, true)
-    else
-      let start := i.zones[4 * k]!
-      let room := start + i.zones[4 * k + 2]!
-      if off.toUInt64 < room then (start.toNat, i.zones[4 * k + 1]!.toNat, i.zones[4 * k + 3]! == 0)
-      else (room.toNat, (if k + 1 < count then i.zones[4 * k + 4]!.toNat else i.len) - room.toNat, true)
+    if h : k < count then
+      let start := i.zones[4 * k]'(by omega)
+      let room := start + i.zones[4 * k + 2]'(by omega)
+      if off.toUInt64 < room then (start.toNat, (i.zones[4 * k + 1]'(by omega)).toNat, i.zones[4 * k + 3]'(by omega) == 0)
+      else (room.toNat, (if h1 : k + 1 < count then (i.zones[4 * k + 4]'(by omega)).toNat else i.len) - room.toNat, true)
+    else (0, (i.zones[0]'(by omega)).toNat, true)
 
 /-- Why an access inside an account's space was refused: 1 or 2 as in `zones` (a write to what may not
 be changed), 5 for a read past the data of such an account (the program expected more data than there
@@ -588,14 +596,14 @@ is), 20 for reaching past the data of one it may change; 0 if the access is not 
 def why (i : Input) (off len : Nat) (write : Bool) : UInt64 :=
   let count := i.zones.size / 4
   let k := i.before off
-  if k >= count then 0
-  else
-    let room := (i.zones[4 * k]! + i.zones[4 * k + 2]!).toNat
-    let may := i.zones[4 * k + 3]!
+  if h : k < count then
+    let room := (i.zones[4 * k]'(by omega) + i.zones[4 * k + 2]'(by omega)).toNat
+    let may := i.zones[4 * k + 3]'(by omega)
     if off >= room || len > room - off then 0
     else if write && may != 0 then may
     else if may != 0 then 5
     else 20
+  else 0
 
 /-- The input without its accounts marked: for the runtime's own reads and writes of account data. -/
 def plain (i : Input) : Input := ⟨i.len, Array.emptyWithCapacity 0⟩
@@ -758,7 +766,7 @@ structure Account where
 
 /-- Account `i`, or an empty one if there is none (the runtime makes sure every reference names one). -/
 def accountOf (accounts : Array Account) (i : Nat) : Account :=
-  if i < accounts.size then accounts[i]! else ⟨ByteArray.empty, ByteArray.empty, 0, ByteArray.empty, false⟩
+  if h : i < accounts.size then accounts[i]'h else ⟨ByteArray.empty, ByteArray.empty, 0, ByteArray.empty, false⟩
 
 def notFound : Nat := 0xFFFFFFFF
 
@@ -774,11 +782,11 @@ def slotOf (key : ByteArray) (size : Nat) : UInt64 :=
 /-- The position of `key` among `keys`, by way of the table; `notFound` if it is not there. -/
 def keyAt (slots : Array UInt64) (keys : Array ByteArray) (key : ByteArray) : Nat := Id.run do
   let first := slotOf key slots.size
-  for i in [0:slots.size] do
-    let s := slots[((first + i.toUInt64) % slots.size.toUInt64).toNat]!.toNat
+  for hi : i in [0:slots.size] do
+    let s := (slots[(first + i.toUInt64).toNat % slots.size]'(Nat.mod_lt _ (Nat.zero_lt_of_lt hi.upper))).toNat
     if s == 0 then
       return notFound
-    if s - 1 < keys.size && keys[s - 1]! == key then
+    if (if h : s - 1 < keys.size then keys[s - 1]'h == key else false) then
       return s - 1
   return notFound
 
@@ -786,31 +794,33 @@ def keyAt (slots : Array UInt64) (keys : Array ByteArray) (key : ByteArray) : Na
 of addresses is the one `position` refers to, with `key` in it or not yet. -/
 def keyLink (slots : Array UInt64) (keys : Array ByteArray) (key : ByteArray) (position : Nat) : Array UInt64 := Id.run do
   let first := slotOf key slots.size
-  for i in [0:slots.size] do
-    let at_ := ((first + i.toUInt64) % slots.size.toUInt64).toNat
-    let s := slots[at_]!.toNat
-    if s == 0 || (s - 1 < keys.size && keys[s - 1]! == key) then
-      return slots.set! at_ (position.toUInt64 + 1)
+  for hi : i in [0:slots.size] do
+    let at_ := (first + i.toUInt64).toNat % slots.size
+    have : at_ < slots.size := Nat.mod_lt _ (Nat.zero_lt_of_lt hi.upper)
+    let s := slots[at_].toNat
+    if s == 0 || (if h : s - 1 < keys.size then keys[s - 1]'h == key else false) then
+      return slots.set at_ (position.toUInt64 + 1)
   return slots
 
 /-- The same for accounts, by their addresses. -/
 def accountAt (slots : Array UInt64) (accounts : Array Account) (key : ByteArray) : Nat := Id.run do
   let first := slotOf key slots.size
-  for i in [0:slots.size] do
-    let s := slots[((first + i.toUInt64) % slots.size.toUInt64).toNat]!.toNat
+  for hi : i in [0:slots.size] do
+    let s := (slots[(first + i.toUInt64).toNat % slots.size]'(Nat.mod_lt _ (Nat.zero_lt_of_lt hi.upper))).toNat
     if s == 0 then
       return notFound
-    if s - 1 < accounts.size && accounts[s - 1]!.key == key then
+    if (if h : s - 1 < accounts.size then (accounts[s - 1]'h).key == key else false) then
       return s - 1
   return notFound
 
 def accountLink (slots : Array UInt64) (accounts : Array Account) (key : ByteArray) (position : Nat) : Array UInt64 := Id.run do
   let first := slotOf key slots.size
-  for i in [0:slots.size] do
-    let at_ := ((first + i.toUInt64) % slots.size.toUInt64).toNat
-    let s := slots[at_]!.toNat
-    if s == 0 || (s - 1 < accounts.size && accounts[s - 1]!.key == key) then
-      return slots.set! at_ (position.toUInt64 + 1)
+  for hi : i in [0:slots.size] do
+    let at_ := (first + i.toUInt64).toNat % slots.size
+    have : at_ < slots.size := Nat.mod_lt _ (Nat.zero_lt_of_lt hi.upper)
+    let s := slots[at_].toNat
+    if s == 0 || (if h : s - 1 < accounts.size then (accounts[s - 1]'h).key == key else false) then
+      return slots.set at_ (position.toUInt64 + 1)
   return slots
 
 /-- A reference to an account by an instruction: which one, and with what rights. -/
@@ -938,8 +948,8 @@ def Machine.add (m : Machine) (id : ByteArray) (p : Program) : Machine := Id.run
   let mut index := m.index
   if ids.size * 2 > index.size then
     index := Array.replicate (index.size * 4) 0
-    for i in [0:ids.size] do
-      index := keyLink index ids ids[i]! i
+    for hi : i in [0:ids.size] do
+      index := keyLink index ids (ids[i]'(hi.upper)) i
   else
     index := keyLink index ids id (ids.size - 1)
   return { m with ids := ids, programs := m.programs.push p, index := index }
@@ -952,8 +962,8 @@ def programAccount (id : ByteArray) : Account :=
   ⟨id, loaderId, 1141440, zeros ByteArray.empty 36, true⟩
 
 def findAccount (accounts : Array Account) (key : ByteArray) : Nat := Id.run do
-  for i in [0:accounts.size] do
-    if accounts[i]!.key == key then
+  for hi : i in [0:accounts.size] do
+    if (accounts[i]'(hi.upper)).key == key then
       return i
   return notFound
 
@@ -967,9 +977,10 @@ def rights (metas : Array Meta) (index : Nat) : UInt64 := Id.run do
 
 /-- True when an earlier reference in `metas` names the same account as reference `i`. -/
 def isRepeat (metas : Array Meta) (i : Nat) : Bool := Id.run do
-  for j in [0:i] do
-    if metas[j]!.index == metas[i]!.index then
-      return true
+  if h : i < metas.size then
+    for hj : j in [0:i] do
+      if (metas[j]'(Nat.lt_trans hj.upper h)).index == (metas[i]'h).index then
+        return true
   return false
 
 def State.stop (st : State) (status : UInt64) (detail : String) : State :=
@@ -1150,11 +1161,13 @@ def readInfos (p : Program) (mem : ByteArray) (input : Input) (addr count : UInt
         | some key => out := out.push ⟨key, Wire.u64 raw 8, Wire.u64 raw 16, Wire.u64 raw 24, Wire.u64 raw 32, view + 16⟩
   return some out
 
-def findInfo (infos : Array Info) (key : ByteArray) : Nat := Id.run do
-  for i in [0:infos.size] do
-    if infos[i]!.key == key then
-      return i
-  return notFound
+/-- The caller's view of the account with address `key`, if it has one. -/
+def findInfo (infos : Array Info) (key : ByteArray) : Option Info := Id.run do
+  for hi : i in [0:infos.size] do
+    let info := infos[i]'(hi.upper)
+    if info.key == key then
+      return some info
+  return none
 
 -- ---------------------------------------------------------------- the input
 --
@@ -1170,15 +1183,16 @@ def findInfo (infos : Array Info) (key : ByteArray) : Nat := Id.run do
 def zonesOf (accounts : Array Account) (metas : Array Meta) (programId : ByteArray) (packed : Bool) : Array UInt64 := Id.run do
   let mut zones : Array UInt64 := Array.emptyWithCapacity (4 * metas.size)
   let mut o : UInt64 := 8
-  for i in [0:metas.size] do
+  for hi : i in [0:metas.size] do
+    let mt := metas[i]'(hi.upper)
     if isRepeat metas i then
       o := o + (if packed then 1 else 8)
     else
-      let a := accountOf accounts metas[i]!.index
+      let a := accountOf accounts mt.index
       let size := a.data.size.toUInt64
       let start := o + (if packed then 51 else 88)
       zones := (((zones.push start).push size).push (if packed then size else size + 10240)).push
-        (if !metas[i]!.writable then 1 else if a.owner != programId then 2 else 0)
+        (if !mt.writable then 1 else if a.owner != programId then 2 else 0)
       o := if packed then start + size + 41 else o + (accountSpan a.data.size).toUInt64
   return zones
 
@@ -1186,11 +1200,11 @@ def zonesOf (accounts : Array Account) (metas : Array Meta) (programId : ByteArr
 another order, back to back, with each account's data at its exact size. -/
 def serializePacked (accounts : Array Account) (metas : Array Meta) (instruction programId : ByteArray) : ByteArray := Id.run do
   let mut b := Wire.putU64 (ByteArray.emptyWithCapacity 16384) metas.size.toUInt64
-  for i in [0:metas.size] do
-    let mt := metas[i]!
+  for hi : i in [0:metas.size] do
+    let mt := metas[i]'(hi.upper)
     let mut first := i
-    for j in [0:i] do
-      if first == i && metas[j]!.index == mt.index then
+    for hj : j in [0:i] do
+      if first == i && (metas[j]'(Nat.lt_trans hj.upper hi.upper)).index == mt.index then
         first := j
     if first != i then
       b := b.push first.toUInt8
@@ -1212,12 +1226,12 @@ def serializePacked (accounts : Array Account) (metas : Array Meta) (instruction
 
 def serializeOnto (b0 : ByteArray) (accounts : Array Account) (metas : Array Meta) (instruction programId : ByteArray) : ByteArray := Id.run do
   let mut b := Wire.putU64 b0 metas.size.toUInt64
-  for i in [0:metas.size] do
-    let mt := metas[i]!
+  for hi : i in [0:metas.size] do
+    let mt := metas[i]'(hi.upper)
     -- an account referenced twice is serialized once; later mentions point at the first
     let mut first := i
-    for j in [0:i] do
-      if first == i && metas[j]!.index == mt.index then
+    for hj : j in [0:i] do
+      if first == i && (metas[j]'(Nat.lt_trans hj.upper hi.upper)).index == mt.index then
         first := j
     if first != i then
       b := zeros (b.push first.toUInt8) 7
@@ -1246,8 +1260,8 @@ def serialize (accounts : Array Account) (metas : Array Meta) (instruction progr
 /-- How many bytes `serialize` will produce. -/
 def serializedSize (accounts : Array Account) (metas : Array Meta) (instruction : ByteArray) : UInt64 := Id.run do
   let mut size : UInt64 := 8
-  for i in [0:metas.size] do
-    size := size + (if isRepeat metas i then 8 else (accountSpan (accountOf accounts metas[i]!.index).data.size).toUInt64)
+  for hi : i in [0:metas.size] do
+    size := size + (if isRepeat metas i then 8 else (accountSpan (accountOf accounts (metas[i]'(hi.upper)).index).data.size).toUInt64)
   return size + 8 + instruction.size.toUInt64 + 32
 
 end Sbpf
