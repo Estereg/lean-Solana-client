@@ -74,11 +74,15 @@ def headerValue (head : ByteArray) (name : String) : String := Id.run do
   if at_ == lower.size then
     return ""
   let mut start := at_ + key.size
-  while start < head.size && head[start]! == 32 do
-    start := start + 1
+  for h : k in [start:head.size] do
+    if head[k]'h.upper != 32 then
+      break
+    start := k + 1
   let mut stop := start
-  while stop < head.size && head[stop]! != 13 do
-    stop := stop + 1
+  for h : k in [start:head.size] do
+    if head[k]'h.upper == 13 then
+      break
+    stop := k + 1
   return String.fromUTF8! (head.extract start stop)
 
 /-- Sends a request (`GET`, or `HEAD` for the headers alone) and reads the response headers. `from_` asks for the body from that byte on. -/
@@ -106,13 +110,14 @@ def httpOpen (method : String) (ip : UInt32) (port : UInt16) (path : String) (fr
     at_ := RunBlock.findAt head stop 0
     if at_ != head.size || head.size > 60000 then
       break
-  if at_ == head.size || head.size < 12 then
+  if h : at_ ≠ head.size ∧ 12 ≤ head.size then
+    -- "HTTP/1.1 200 OK"
+    let status := ((head[9]'(by omega)).toNat - 48) * 100 + ((head[10]'(by omega)).toNat - 48) * 10 + ((head[11]'(by omega)).toNat - 48)
+    let headers := head.extract 0 (at_ + 2)
+    return ⟨fd, status, RunBlock.number (headerValue headers "content-length"), headerValue headers "location", head.extract (at_ + 4) head.size⟩
+  else
     Sys.close fd
     return noResponse
-  -- "HTTP/1.1 200 OK"
-  let status := (head[9]!.toNat - 48) * 100 + (head[10]!.toNat - 48) * 10 + (head[11]!.toNat - 48)
-  let headers := head.extract 0 (at_ + 2)
-  return ⟨fd, status, RunBlock.number (headerValue headers "content-length"), headerValue headers "location", head.extract (at_ + 4) head.size⟩
 
 /-- Where the bytes of the archive come from. -/
 structure Source where
@@ -180,8 +185,8 @@ def Source.next (s0 : Source) : IO (Source × ByteArray) := do
 def baseName (path : String) : String := Id.run do
   let b := path.toUTF8
   let mut start := 0
-  for i in [0:b.size] do
-    if b[i]! == 47 then
+  for h : i in [0:b.size] do
+    if b[i] == 47 then
       start := i + 1
   return String.fromUTF8! (b.extract start b.size)
 
@@ -193,15 +198,21 @@ def nameParts (name : String) : UInt64 × String := Id.run do
     return (0, "")
   let mut o := 9
   let mut slot : UInt64 := 0
-  while o < b.size && b[o]! >= 48 && b[o]! <= 57 do
-    slot := slot * 10 + (b[o]! - 48).toUInt64
-    o := o + 1
-  if o == 9 || o >= b.size || b[o]! != 45 then
-    return (0, "")
-  let mut stop := o + 1
-  while stop < b.size && b[stop]! != 46 do
-    stop := stop + 1
-  return (slot, String.fromUTF8! (b.extract (o + 1) stop))
+  for h : k in [9:b.size] do
+    let c := b[k]'h.upper
+    if c < 48 || c > 57 then
+      break
+    slot := slot * 10 + (c - 48).toUInt64
+    o := k + 1
+  if h : o ≠ 9 ∧ o < b.size then
+    if b[o]'h.right == 45 then
+      let mut stop := o + 1
+      for h : k in [o + 1:b.size] do
+        if b[k]'h.upper == 46 then
+          break
+        stop := k + 1
+      return (slot, String.fromUTF8! (b.extract (o + 1) stop))
+  return (0, "")
 
 def sol (lamports : UInt64) : String := Id.run do
   let mut fraction := toString (lamports % 1000000000)
@@ -254,18 +265,18 @@ def find (nodes : String) : IO Unit := do
     let name := RunBlock.jsonField list "fullSnapshot" o
     -- the node's RPC address comes just before, on the same line
     let mut lineStart := o
-    while lineStart > 0 && list[lineStart - 1]! != 10 do
+    while lineStart > 0 && Wire.u8 list (lineStart - 1) != 10 do
       lineStart := lineStart - 1
     let rpcAt := RunBlock.findAt list "\"rpc\": \"".toUTF8 lineStart
     let rpc := if rpcAt < o then RunBlock.jsonField list "rpc" lineStart else ""
     announcing := announcing + 1
     let mut found := seen.size
-    for i in [0:seen.size] do
-      if seen[i]!.name == name then
+    for h : i in [0:seen.size] do
+      if (seen[i]'h.upper).name == name then
         found := i
-    if found < seen.size then
-      let e := seen[found]!
-      seen := seen.set! found { e with count := e.count + 1, sources := if rpc == "" then e.sources else if e.sources == "" then rpc else e.sources ++ " " ++ rpc }
+    if h : found < seen.size then
+      let e := seen[found]'h
+      seen := seen.set found { e with count := e.count + 1, sources := if rpc == "" then e.sources else if e.sources == "" then rpc else e.sources ++ " " ++ rpc }
     else
       seen := seen.push ⟨name, 1, rpc⟩
     o := RunBlock.findAt list key (o + key.size)
@@ -277,14 +288,16 @@ def find (nodes : String) : IO Unit := do
   while shown < 6 do
     let mut best := seen.size
     let mut bestSlot : UInt64 := 0
-    for i in [0:seen.size] do
-      let (slot, _) := nameParts s!"snapshot-{seen[i]!.name}.tar.zst"
-      if seen[i]!.sources != "" && slot < last && slot >= bestSlot then
+    let mut e : Announced := ⟨"", 0, ""⟩
+    for h : i in [0:seen.size] do
+      let entry := seen[i]'h.upper
+      let (slot, _) := nameParts s!"snapshot-{entry.name}.tar.zst"
+      if entry.sources != "" && slot < last && slot >= bestSlot then
         best := i
         bestSlot := slot
+        e := entry
     if best >= seen.size then
       break
-    let e := seen[best]!
     last := bestSlot
     shown := shown + 1
     let (_, hash) := nameParts s!"snapshot-{e.name}.tar.zst"
@@ -420,8 +433,9 @@ def worker (dir : String) (id : Nat) (seed fd page : UInt64) : IO Unit := do
   Mem.store64 (page + 48) dataBytes
   Mem.store64 (page + 56) shard.flushed
   Mem.store64 (page + 80) closed
-  for i in [0:256] do
-    Mem.store64 (page + 2048 + 8 * i.toUInt64) sum[i]!
+  for h : i in [0:min 256 sum.size] do
+    have : i < min 256 sum.size := h.upper
+    Mem.store64 (page + 2048 + 8 * i.toUInt64) (sum[i]'(by omega))
   if shard.failed || rest.size != 0 then
     Mem.store64 (page + 64) 1
   Mem.store64 (page + 72) 1
@@ -472,7 +486,7 @@ def main : IO Unit := do
   let mut finding := false
   let mut i := 2
   while i < args.size do
-    let a := args[i]!
+    let a := RunProgram.part args i
     if a == "--replace" then
       replace := true
       i := i + 1
@@ -489,7 +503,7 @@ def main : IO Unit := do
       fail s!"{a} needs a value\n{usage}"
       return
     else
-      let v := args[i + 1]!
+      let v := RunProgram.part args (i + 1)
       if a == "--file" then
         file := v
       else if a == "--from" then
@@ -543,7 +557,7 @@ def main : IO Unit := do
     while (r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307) && hops < 3 do
       Sys.close r.fd
       let to := r.location.toUTF8
-      if to.size == 0 || to[0]! != 47 then
+      if Wire.u8 to 0 != 47 then
         fail s!"{hostPort} redirects to another host ({r.location}); pass that with --url if it is wanted"
       path := r.location
       r ← httpOpen "GET" ip port path 0 30000
@@ -578,28 +592,29 @@ def main : IO Unit := do
   let page ← Sys.mmapShared (4096 * workers.toUInt64)
   let seedBytes ← IO.getRandomBytes 8
   let seed := Wire.u64 seedBytes 0
-  let mut pipes : Array UInt64 := Array.emptyWithCapacity workers
-  let mut outbox : Array ByteArray := Array.emptyWithCapacity workers
+  -- (for each worker, the pipe to it and what is gathered to go down it)
+  let mut pipes : Vector UInt64 workers := Vector.replicate workers 0
+  let mut outbox : Vector ByteArray workers := Vector.replicate workers ByteArray.empty
   if !peek then
     Sys.ignoreBrokenPipes
-    let mut readEnds : Array UInt64 := Array.emptyWithCapacity workers
-    for _ in [0:workers] do
+    let mut readEnds : Vector UInt64 workers := Vector.replicate workers 0
+    for h : w in [0:workers] do
       let (reading, writing) ← Sys.pipe
       Sys.setPipeSize writing 1048576
-      readEnds := readEnds.push reading
-      pipes := pipes.push writing
-      outbox := outbox.push (ByteArray.emptyWithCapacity 1200000)
-    for w in [0:workers] do
+      readEnds := readEnds.set w reading h.upper
+      pipes := pipes.set w writing h.upper
+      outbox := outbox.set w (ByteArray.emptyWithCapacity 1200000) h.upper
+    for h : w in [0:workers] do
       let pid ← Sys.fork
       if pid == 0 then
         Sys.dieWithParent
         -- a worker keeps only its own pipe's reading end: while any writing end is open, no pipe ever ends
-        for k in [0:workers] do
-          Sys.close pipes[k]!
+        for hk : k in [0:workers] do
+          Sys.close (pipes[k]'hk.upper)
           if k != w then
-            Sys.close readEnds[k]!
+            Sys.close (readEnds[k]'hk.upper)
         Sys.close src.fd
-        worker dir w seed readEnds[w]! (page + 4096 * w.toUInt64)
+        worker dir w seed (readEnds[w]'h.upper) (page + 4096 * w.toUInt64)
         Sys.exit 0
       if Sys.isErr pid then
         fail "cannot start a worker process"
@@ -683,16 +698,16 @@ def main : IO Unit := do
         let a := Snapshot.stored buf o limit
         if a.ok then
           let w := Accounts.shardOf buf a.pubkey workers
-          if !peek && w < outbox.size then
-            let pending := outbox[w]!
-            outbox := outbox.set! w ByteArray.empty
+          if hw : !peek ∧ w < workers then
+            let pending := outbox[w]'hw.right
+            outbox := outbox.set w ByteArray.empty hw.right
             let mut grown := Wire.putU64 pending slot
             grown := buf.copySlice o grown grown.size (dataEnd a - o)
-            if grown.size >= 1048576 && w < pipes.size then
-              if !(← Sys.writeFully pipes[w]! grown) then
+            if grown.size >= 1048576 then
+              if !(← Sys.writeFully (pipes[w]'hw.right) grown) then
                 pipeBroken := true
               grown := ByteArray.emptyWithCapacity 1200000
-            outbox := outbox.set! w grown
+            outbox := outbox.set w grown hw.right
           routed := routed + 1
           let stop := if a.next < fileEnd then a.next else fileEnd
           remaining := remaining - (stop - o)
@@ -768,11 +783,13 @@ def main : IO Unit := do
     error := "the archive ends early"
   -- ---- let the workers finish
   if !peek then
-    for w in [0:pipes.size] do
-      if w < outbox.size && outbox[w]!.size != 0 && error == "" then
-        if !(← Sys.writeFully pipes[w]! outbox[w]!) then
+    for h : w in [0:workers] do
+      let pending := outbox[w]'h.upper
+      let pipe := pipes[w]'h.upper
+      if pending.size != 0 && error == "" then
+        if !(← Sys.writeFully pipe pending) then
           error := s!"a worker stopped early"
-      Sys.close pipes[w]!
+      Sys.close pipe
     let mut left := workers
     while left > 0 do
       let (pid, status) ← Sys.waitChild
@@ -869,12 +886,12 @@ def account : IO Unit := do
   let mut dataFile := ""
   let mut i := 2
   while i < args.size do
-    let a := args[i]!
+    let a := RunProgram.part args i
     if a == "--accounts" && i + 1 < args.size then
-      dir := args[i + 1]!
+      dir := RunProgram.part args (i + 1)
       i := i + 2
     else if a == "--data" && i + 1 < args.size then
-      dataFile := args[i + 1]!
+      dataFile := RunProgram.part args (i + 1)
       i := i + 2
     else
       address := a

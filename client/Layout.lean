@@ -162,8 +162,8 @@ def noFd : UInt64 := 0xFFFFFFFFFFFFFFFF
 def Tally.ranked (t : Tally) : Array (UInt64 × UInt64) := Id.run do
   let mut out : Array (UInt64 × UInt64) := Array.emptyWithCapacity t.keys.size
   for i in t.order do
-    if i < t.keys.size && i < t.counts.size then
-      out := out.push (t.keys[i]!, t.counts[i]!)
+    if h : i < t.keys.size ∧ i < t.counts.size then
+      out := out.push (t.keys[i], t.counts[i])
   return out
 
 /-- Message tags: the sender's address in the low 48 bits, a kind above. -/
@@ -193,9 +193,10 @@ def routeShred (sh : Shared) (data : ByteArray) : IO Unit := do
   m.add M.shredBytes data.size.toUInt64
   let h := Shred.parse data
   let root := Shred.merkleRoot data h
-  if !h.ok || root.size != 32 || sh.toBlocks.size == 0 then
-    m.add M.shredsBad 1
-  else
+  if ok : h.ok ∧ root.size = 32 ∧ sh.toBlocks.size ≠ 0 then
     m.add (if h.isData then M.shredsData else M.shredsCode) 1
-    if !(← sh.toBlocks[h.slot.toNat % sh.toBlocks.size]!.push 0 (data ++ root)) then
+    let ring := sh.toBlocks[h.slot.toNat % sh.toBlocks.size]'(Nat.mod_lt _ (by omega))
+    if !(← ring.push 0 (data ++ root)) then
       m.add M.shredsDropped 1
+  else
+    m.add M.shredsBad 1

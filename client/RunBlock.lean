@@ -59,17 +59,18 @@ def httpGet (ip : UInt32) (port : UInt16) (path : String) : IO ByteArray := do
     all := all ++ chunk
   Sys.close fd
   for i in [0:all.size] do
-    if i + 3 < all.size && all[i]! == 13 && all[i + 1]! == 10 && all[i + 2]! == 13 && all[i + 3]! == 10 then
-      return all.extract (i + 4) all.size
+    if h : i + 3 < all.size then
+      if all[i]'(by omega) == 13 && all[i + 1]'(by omega) == 10 && all[i + 2]'(by omega) == 13 && all[i + 3]'h == 10 then
+        return all.extract (i + 4) all.size
   return ByteArray.empty
 
 /-- Where `needle` first occurs in `b` at or after `from_`, or `b.size`. -/
 def findAt (b needle : ByteArray) (from_ : Nat) : Nat := Id.run do
-  if needle.size == 0 || b.size < needle.size then
-    return b.size
-  for i in [from_:b.size - needle.size + 1] do
-    if b[i]! == needle[0]! && Wire.eqAt b i needle 0 needle.size then
-      return i
+  if h : needle.size ≠ 0 ∧ needle.size ≤ b.size then
+    for h2 : i in [from_:b.size - needle.size + 1] do
+      have : i < b.size - needle.size + 1 := h2.upper
+      if b[i]'(by omega) == needle[0]'(by omega) && Wire.eqAt b i needle 0 needle.size then
+        return i
   return b.size
 
 /-- The text after `"name": ` at or after `from_`, up to the next quote, comma or newline. -/
@@ -79,11 +80,15 @@ def jsonField (b : ByteArray) (name : String) (from_ : Nat) : String := Id.run d
   if at_ == b.size then
     return ""
   let mut start := at_ + key.size
-  if start < b.size && b[start]! == 34 then
-    start := start + 1
+  if h : start < b.size then
+    if b[start] == 34 then
+      start := start + 1
   let mut stop := start
-  while stop < b.size && b[stop]! != 34 && b[stop]! != 44 && b[stop]! != 10 && b[stop]! != 125 do
-    stop := stop + 1
+  for h : k in [start:b.size] do
+    let c := b[k]'h.upper
+    if c == 34 || c == 44 || c == 10 || c == 125 then
+      break
+    stop := k + 1
   return String.fromUTF8! (b.extract start stop)
 
 def number (s : String) : UInt64 :=
@@ -94,7 +99,7 @@ def number (s : String) : UInt64 :=
 /-- Splits `ip:port`. Returns 0 for the address if it does not parse. -/
 def parseAddr (s : String) : UInt32 × UInt16 :=
   let f := RunProgram.split s 58
-  if f.size != 2 then (0, 0) else (Ip.parse f[0]!, (number f[1]!).toUInt16)
+  if h : f.size = 2 then (Ip.parse (f[0]'(by omega)), (number (f[1]'(by omega))).toUInt16) else (0, 0)
 
 /-- State of fetching one slot's data shreds. -/
 structure Fetch where
@@ -115,27 +120,33 @@ def Fetch.complete (f : Fetch) : Bool := f.last < Shred.maxData && f.have_ >= f.
 /-- The slot's data shreds in order, if all of them arrived (none otherwise). -/
 def Fetch.block (f : Fetch) : Array ByteArray := Id.run do
   let mut out : Array ByteArray := Array.emptyWithCapacity 0
-  if f.complete && f.last < f.shreds.size then
+  if h : f.complete ∧ f.last < f.shreds.size then
     out := Array.emptyWithCapacity (f.last + 1)
-    for i in [0:f.last + 1] do
-      out := out.push f.shreds[i]!
+    for h2 : i in [0:f.last + 1] do
+      have : i < f.last + 1 := h2.upper
+      out := out.push (f.shreds[i]'(by omega))
   return out
 
 /-- From the last shreds of a block: its blockhash and the Merkle root of its
 last set, which the next block must build on. Empty if they cannot be read. -/
 def ending (f : Fetch) : ByteArray × ByteArray := Id.run do
-  if !f.complete || f.last >= f.shreds.size then
+  if h : f.complete ∧ f.last < f.shreds.size then
+    -- just after the last "data complete" mark before the end
+    let mut from_ := f.first
+    for h2 : i in [f.first:f.last] do
+      have : i < f.last := h2.upper
+      if (Shred.parse (f.shreds[i]'(by omega))).flags &&& Shred.flagDataComplete != 0 then
+        from_ := i + 1
+    let lastRoot := Block.rootOf (f.shreds[f.last]'h.right)
+    if from_ == f.first && f.first != 0 then
+      return (ByteArray.empty, lastRoot)
+    let mut tail : Array ByteArray := Array.emptyWithCapacity (f.last + 1 - from_)
+    for h2 : i in [from_:f.last + 1] do
+      have : i < f.last + 1 := h2.upper
+      tail := tail.push (f.shreds[i]'(by omega))
+    return (Block.lastHash tail, lastRoot)
+  else
     return (ByteArray.empty, ByteArray.empty)
-  -- walk back from the end to just after the previous "data complete" mark
-  let mut from_ := f.last
-  while from_ > f.first && (Shred.parse f.shreds[from_ - 1]!).flags &&& Shred.flagDataComplete == 0 do
-    from_ := from_ - 1
-  if from_ == f.first && f.first != 0 then
-    return (ByteArray.empty, Block.rootOf f.shreds[f.last]!)
-  let mut tail : Array ByteArray := Array.emptyWithCapacity (f.last + 1 - from_)
-  for i in [from_:f.last + 1] do
-    tail := tail.push f.shreds[i]!
-  return (Block.lastHash tail, Block.rootOf f.shreds[f.last]!)
 
 /-- Fetches the data shreds of `slot` by repair: first asks everyone for the
 slot's highest shred, to learn where it ends, then asks for each shred it
@@ -146,19 +157,21 @@ asked for arrived. -/
 def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
     (already : Array ByteArray) (knownLast : Nat) : IO (Fetch × Array Peer) := do
   let mut peers := peers0
-  let mut shreds : Array ByteArray := Array.replicate Shred.maxData ByteArray.empty
+  let mut shreds : Vector ByteArray Shred.maxData := Vector.replicate Shred.maxData ByteArray.empty
   let mut last := knownLast
   let mut have_ : UInt64 := 0
   -- shreds in hand before asking: only the others are requested
-  for i in [0:already.size] do
-    if i < Shred.maxData && already[i]!.size != 0 then
-      shreds := shreds.set! i already[i]!
-      have_ := have_ + 1
+  for h : i in [0:already.size] do
+    let p := already[i]'h.upper
+    if h2 : i < Shred.maxData then
+      if p.size != 0 then
+        shreds := shreds.set i p h2
+        have_ := have_ + 1
   let mut requests : UInt64 := 0
   let mut pings : UInt64 := 0
   let mut nonce : UInt64 := 1
   -- when each shred was last asked for
-  let mut asked : Array UInt64 := Array.replicate Shred.maxData 0
+  let mut asked : Vector UInt64 Shred.maxData := Vector.replicate Shred.maxData 0
   let mut first := 0
   let mut wanted := if knownLast >= Shred.maxData then 0 else knownLast + 1
   let started ← Sys.nowMs
@@ -169,7 +182,7 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
     if now - started > budgetMs || (last < Shred.maxData && have_ >= wanted.toUInt64) then
       break
     -- ask: while the end is unknown, everyone for the highest shred; then, for each missing shred, the next peer in turn
-    if last >= Shred.maxData then
+    if h : last >= Shred.maxData then
       for p in peers do
         if p.state != 2 || round % 4 == 0 then
           let _ ← Sys.sendTo sock p.ip p.port (Repair.request Repair.highestWindowIndex seed pubkey p.key now nonce slot 0)
@@ -177,26 +190,29 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
           requests := requests + 1
     else
       let mut sent := 0
-      for i in [first:last + 1] do
-        if shreds[i]!.size == 0 && sent < 400 && now - asked[i]! >= 700 then
-          asked := asked.set! i now
+      for h2 : i in [first:last + 1] do
+        have hi : i < Shred.maxData := by have : i < last + 1 := h2.upper; omega
+        if shreds[i].size == 0 && sent < 400 && now - asked[i] >= 700 then
+          asked := asked.set i now
           -- prefer peers that have answered; fall back to the rest
           let mut chosen := peers.size
           for _ in [0:peers.size] do
             turn := (turn + 1) % peers.size.toUInt64
-            if chosen >= peers.size && peers[turn.toNat]!.state == 1 then
-              chosen := turn.toNat
+            if h3 : chosen >= peers.size ∧ turn.toNat < peers.size then
+              if (peers[turn.toNat]'h3.right).state == 1 then
+                chosen := turn.toNat
           if chosen >= peers.size then
             turn := (turn + 1) % peers.size.toUInt64
             chosen := turn.toNat
           -- (with nobody to ask there is nothing to send)
-          if chosen >= peers.size then
+          if h3 : chosen < peers.size then
+            let p := peers[chosen]'h3
+            let _ ← Sys.sendTo sock p.ip p.port (Repair.request Repair.windowIndex seed pubkey p.key now nonce slot i.toUInt64)
+            nonce := nonce + 1
+            requests := requests + 1
+            sent := sent + 1
+          else
             break
-          let p := peers[chosen]!
-          let _ ← Sys.sendTo sock p.ip p.port (Repair.request Repair.windowIndex seed pubkey p.key now nonce slot i.toUInt64)
-          nonce := nonce + 1
-          requests := requests + 1
-          sent := sent + 1
     round := round + 1
     -- listen for a while
     let listenUntil := now + (if last >= Shred.maxData then 300 else 100)
@@ -207,10 +223,11 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
           break
       else
         let mut who := peers.size
-        for k in [0:peers.size] do
-          if peers[k]!.ip == d.ip && peers[k]!.port == d.port then
+        for h : k in [0:peers.size] do
+          let q := peers[k]'h.upper
+          if q.ip == d.ip && q.port == d.port then
             who := k
-        if who < peers.size then
+        if hw : who < peers.size then
           if d.data.size == 132 then
             -- a stranger's ping: prove we hold our key, then it will answer
             if Repair.isPing d.data then
@@ -219,23 +236,24 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
           else if d.data.size == Shred.dataPayload + 4 then
             let p := d.data.extract 0 Shred.dataPayload
             let h := Shred.parse p
-            if h.ok && h.isData && h.slot == slot && h.index.toNat < Shred.maxData then
-              peers := peers.set! who { peers[who]! with state := 1 }
+            if hi : (h.ok && h.isData && h.slot == slot) ∧ h.index.toNat < Shred.maxData then
+              peers := peers.set who { peers[who]'hw with state := 1 } hw
               if h.flags &&& Shred.flagLastInSlot == Shred.flagLastInSlot && last >= Shred.maxData then
                 last := h.index.toNat
                 first := if tail != 0 && last + 1 > tail then last + 1 - tail else 0
                 wanted := last + 1 - first
                 if tail != 0 then
                   have_ := 0
-              if shreds[h.index.toNat]!.size == 0 && (last >= Shred.maxData || h.index.toNat >= first) then
-                shreds := shreds.set! h.index.toNat p
+              if (shreds[h.index.toNat]'(by exact hi.right)).size == 0 && (last >= Shred.maxData || h.index.toNat >= first) then
+                shreds := shreds.set h.index.toNat p (by exact hi.right)
                 have_ := have_ + 1
         if (← Sys.nowMs) >= listenUntil then
           break
     for k in [0:peers.size] do
-      if peers[k]!.state == 0 then
-        peers := peers.set! k { peers[k]! with state := 2 }
-  return (⟨shreds, last, have_, requests, pings, first, wanted⟩, peers)
+      if h : k < peers.size then
+        if (peers[k]'h).state == 0 then
+          peers := peers.set k { peers[k]'h with state := 2 } h
+  return (⟨shreds.toArray, last, have_, requests, pings, first, wanted⟩, peers)
 
 /-- `fetchFrom` with nothing in hand. -/
 def fetch (sock : UInt64) (seed pubkey : ByteArray) (peers : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
@@ -307,9 +325,9 @@ def learn (node : String) (want : Nat) : IO (UInt64 × ByteArray × Array Peer �
   -- every `stride`-th of them, from a random one of the first
   let stride := if known.size > want then known.size / want else 1
   let offset := (Wire.u64 random 0).toNat % stride
-  for j in [0:known.size] do
+  for h : j in [0:known.size] do
     if j % stride == offset && peers.size < want then
-      peers := peers.push known[j]!
+      peers := peers.push (known[j]'h.upper)
   return (number (jsonField summary "tipSlot" 0), candidates, peers, known.size)
 
 def main : IO Unit := do
@@ -320,7 +338,7 @@ def main : IO Unit := do
   let mut want : UInt64 := 24
   let mut i := 2
   while i < args.size do
-    let a := args[i]!
+    let a := RunProgram.part args i
     if a == "--help" || a == "-h" then
       IO.print usage
       return
@@ -328,7 +346,7 @@ def main : IO Unit := do
       if i + 1 >= args.size then
         RunProgram.fail s!"{a} needs a value"
         return
-      let v := args[i + 1]!
+      let v := RunProgram.part args (i + 1)
       if a == "--file" then
         fromFile v
         return
@@ -370,26 +388,26 @@ def main : IO Unit := do
     RunProgram.fail s!"nobody returned the end of slot {slot} ({got.requests} requests, {got.pings} pings answered): it may have been skipped, or is too old or too new"
     return
   let shreds := got.block
-  if shreds.size == 0 then
+  if h : shreds.size = 0 then
     RunProgram.fail s!"only {got.have_} of {got.last + 1} shreds arrived in time"
-    return
-  IO.println s!"fetched      {got.have_} shreds in {t1 - t0} ms · {got.requests} requests · {answered} validators answered · {got.pings} pings answered"
+  else
+    IO.println s!"fetched      {got.have_} shreds in {t1 - t0} ms · {got.requests} requests · {answered} validators answered · {got.pings} pings answered"
 
-  -- the parent's blockhash, from the end of the parent block: its last batch of entries
-  let first := Shred.parse shreds[0]!
-  let parent := slot - first.parentOffset
-  let (tail, _) ← fetch sock seed pubkey asked parent 64 6000
-  let (previous, previousRoot) := ending tail
-  let t2 ← Sys.nowMs
-  let r := Block.verify shreds candidates Wire.bad previous previousRoot
-  let t3 ← Sys.nowMs
-  if r.error != "" then
-    IO.println s!"result       INVALID: {r.error}"
-    Sys.exit 1
-  printReport r previous (t3 - t2)
-  if save != "" then
-    if !(← Sys.writeFileMode save (pack r previous previousRoot shreds) 0x1a4) then
-      RunProgram.fail s!"cannot write {save}"
-    IO.println s!"saved        {save}"
+    -- the parent's blockhash, from the end of the parent block: its last batch of entries
+    let first := Shred.parse (shreds[0]'(by omega))
+    let parent := slot - first.parentOffset
+    let (tail, _) ← fetch sock seed pubkey asked parent 64 6000
+    let (previous, previousRoot) := ending tail
+    let t2 ← Sys.nowMs
+    let r := Block.verify shreds candidates Wire.bad previous previousRoot
+    let t3 ← Sys.nowMs
+    if r.error != "" then
+      IO.println s!"result       INVALID: {r.error}"
+      Sys.exit 1
+    printReport r previous (t3 - t2)
+    if save != "" then
+      if !(← Sys.writeFileMode save (pack r previous previousRoot shreds) 0x1a4) then
+        RunProgram.fail s!"cannot write {save}"
+      IO.println s!"saved        {save}"
 
 end RunBlock

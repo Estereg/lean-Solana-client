@@ -51,18 +51,18 @@ def blockTile (sh : Shared) (cfg : Config) : IO Unit := do
       -- every `stride`-th of them, from another of the first each time
       let stride := if known.size > 24 then known.size / 24 else 1
       turn := turn + 1
-      for j in [0:known.size] do
+      for h : j in [0:known.size] do
         if j % stride == turn.toNat % stride && peers.size < 24 then
-          peers := peers.push known[j]!
+          peers := peers.push known[j]
       let t0 ← Sys.nowMs
       let (got, asked) ← RunBlock.fetch sock cfg.seed cfg.pubkey peers slot 0 6000
       m.add M.blockRequests got.requests
       let shreds := got.block
-      if shreds.size == 0 then
+      if h : shreds.size = 0 then
         m.add M.blocksMissed 1
       else
         -- the end of the parent block: its blockhash and its last Merkle root tie this block to it
-        let parent := slot - (Shred.parse shreds[0]!).parentOffset
+        let parent := slot - (Shred.parse shreds[0]).parentOffset
         let (tail, _) ← RunBlock.fetch sock cfg.seed cfg.pubkey asked parent 64 3000
         m.add M.blockRequests tail.requests
         let (previous, previousRoot) := RunBlock.ending tail

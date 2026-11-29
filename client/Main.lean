@@ -103,8 +103,8 @@ Without an IP the loopback interface is used. Returns 0 when malformed. -/
 def parseListen (v : String) : UInt64 := Id.run do
   let b := v.toUTF8
   let mut colon := b.size
-  for i in [0:b.size] do
-    if b[i]! == 58 then
+  for h : i in [0:b.size] do
+    if b[i] == 58 then
       colon := i
   let portText := if colon >= b.size then v else String.fromUTF8! (b.extract (colon + 1) b.size)
   if !(isNumber portText) then
@@ -123,8 +123,8 @@ def parseListen (v : String) : UInt64 := Id.run do
 /-- Splits `host:port`; the port defaults to 8001. -/
 def splitHostPort (s : String) : String × UInt16 := Id.run do
   let b := s.toUTF8
-  for i in [0:b.size] do
-    if b[i]! == 58 then
+  for h : i in [0:b.size] do
+    if b[i] == 58 then
       let portText := String.fromUTF8! (b.extract (i + 1) b.size)
       let port := if isNumber portText then portText.toNat! else 8001
       return (String.fromUTF8! (b.extract 0 i), port.toUInt16)
@@ -147,7 +147,7 @@ def killAll (pids : Array UInt64) : IO Unit := do
 def main : IO Unit := do
   -- ------------------------------------------------------------ command line
   let args ← RunProgram.args
-  let command := if args.size >= 2 then args[1]! else ""
+  let command := RunProgram.part args 1
   if command == "run" then
     RunProgram.main
     return
@@ -187,7 +187,7 @@ def main : IO Unit := do
   let mut listen : UInt64 := 0
   let mut i := 1
   while i < args.size do
-    let a := args[i]!
+    let a := RunProgram.part args i
     let hasValue := i + 1 < args.size
     if a == "--help" || a == "-h" then
       IO.print usage
@@ -203,7 +203,7 @@ def main : IO Unit := do
       IO.eprint usage
       Sys.exit 2
     else
-      let v := args[i + 1]!
+      let v := RunProgram.part args (i + 1)
       if a == "--cluster" then
         cluster := v
       else if a == "--entrypoint" then
@@ -385,11 +385,11 @@ def main : IO Unit := do
       turbineTile sh
       return
   if tvuSock != noFd then
-    for k in [0:followTiles] do
+    for h : k in [0:sh.toBlocks.size] do
       let (p7, child7) ← spawn pids
       pids := p7
       if child7 then
-        followTile sh cfg k
+        followTile sh cfg sh.toBlocks[k] k
         return
   if cfg.blockInterval != 0 && tvuSock == noFd then
     let (p5, child5) ← spawn pids

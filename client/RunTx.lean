@@ -39,12 +39,24 @@ def short (key : ByteArray) : String :=
   let text := Base58.encode key
   Fmt.padRight text 44
 
+/-- What a transaction names: its signature, its fee payer and its instructions. -/
+def describe (tx : Tx.Transaction) : IO Unit := do
+  let msg := tx.message
+  if h : 0 < tx.signatures.size ∧ 0 < msg.keys.size then
+    IO.println s!"transaction  {Base58.encode (tx.signatures[0]'h.left)}"
+    IO.println s!"             {if msg.versioned then "version 0" else "legacy"} · {tx.signatures.size} signature{if tx.signatures.size == 1 then "" else "s"} · {msg.keys.size} accounts{if msg.lookups.size != 0 then s!" + {msg.lookups.size} address table" else ""}"
+    IO.println s!"fee payer    {Base58.encode (msg.keys[0]'h.right)}"
+  for h : k in [0:msg.instructions.size] do
+    let ix := msg.instructions[k]
+    let program := if h2 : ix.program < msg.keys.size then Base58.encode msg.keys[ix.program] else "(from an address table)"
+    IO.println s!"instruction  {k}: {program} · {ix.accounts.size} accounts · {ix.data.size} bytes"
+
 def main : IO Unit := do
   let args ← RunProgram.args
   if args.size < 3 then
     IO.print usage
     return
-  let encoded := args[2]!
+  let encoded := RunProgram.part args 2
   if encoded == "--help" || encoded == "-h" then
     IO.print usage
     return
@@ -56,7 +68,7 @@ def main : IO Unit := do
   let mut full := false
   let mut i := 3
   while i < args.size do
-    let a := args[i]!
+    let a := RunProgram.part args i
     if a == "--full" || a == "--no-verify" then
       if a == "--full" then
         full := true
@@ -67,7 +79,7 @@ def main : IO Unit := do
       if i + 1 >= args.size then
         RunProgram.fail s!"{a} needs a value"
         return
-      let v := args[i + 1]!
+      let v := RunProgram.part args (i + 1)
       if a == "--account" then
         specs := specs.push v
       else if a == "--program" then
@@ -89,16 +101,16 @@ def main : IO Unit := do
   let mut bank := Bank.create ⟨slot, 0, 0, 0, 0⟩
   for spec in programs do
     let f := RunProgram.split spec 61
-    if f.size != 2 || (Base58.decode f[0]!).size != 32 then
+    if f.size != 2 || (Base58.decode (RunProgram.part f 0)).size != 32 then
       RunProgram.fail s!"--program expects ADDRESS=FILE, got '{spec}'"
       return
-    let bytes ← Sys.readFile f[1]! 0x1000000
+    let bytes ← Sys.readFile (RunProgram.part f 1) 0x1000000
     if bytes.size == 0 then
-      RunProgram.fail s!"cannot read {f[1]!}"
+      RunProgram.fail s!"cannot read {RunProgram.part f 1}"
     let program := Sbpf.load bytes
     if program.error != "" then
-      RunProgram.fail s!"{f[1]!}: {program.error}"
-    bank := bank.addProgram (Base58.decode f[0]!) program
+      RunProgram.fail s!"{RunProgram.part f 1}: {program.error}"
+    bank := bank.addProgram (Base58.decode (RunProgram.part f 0)) program
   if directory != "" then
     -- every program a transaction can reach is among its accounts
     for key in msg.keys do
@@ -114,26 +126,20 @@ def main : IO Unit := do
     if f.size != 4 then
       RunProgram.fail s!"account '{spec}' should be ADDRESS:OWNER:LAMPORTS:DATAHEX"
       return
-    let address := Base58.decode f[0]!
-    let owner := if f[1]! == "system" then Sbpf.systemProgram else Base58.decode f[1]!
+    let address := Base58.decode (RunProgram.part f 0)
+    let owner := if RunProgram.part f 1 == "system" then Sbpf.systemProgram else Base58.decode (RunProgram.part f 1)
     if address.size != 32 || owner.size != 32 then
       RunProgram.fail s!"account '{spec}': the address and the owner must be Base58 addresses"
-    if !(RunProgram.isHex f[3]!) then
+    if !(RunProgram.isHex (RunProgram.part f 3)) then
       RunProgram.fail s!"account '{spec}': the data is not hexadecimal"
-    match RunProgram.number f[2]! with
+    match RunProgram.number (RunProgram.part f 2) with
     | none => RunProgram.fail s!"account '{spec}': lamports is not a number"
-    | some lamports => bank := bank.set ⟨address, owner, lamports, Hex.decode f[3]!, false⟩
+    | some lamports => bank := bank.set ⟨address, owner, lamports, Hex.decode (RunProgram.part f 3), false⟩
 
   if tx.signatures.size == 0 || msg.keys.size == 0 then
     RunProgram.fail "not a transaction: it has no signature or names no account"
     return
-  IO.println s!"transaction  {Base58.encode tx.signatures[0]!}"
-  IO.println s!"             {if msg.versioned then "version 0" else "legacy"} · {tx.signatures.size} signature{if tx.signatures.size == 1 then "" else "s"} · {msg.keys.size} accounts{if msg.lookups.size != 0 then s!" + {msg.lookups.size} address table" else ""}"
-  IO.println s!"fee payer    {Base58.encode msg.keys[0]!}"
-  for k in [0:msg.instructions.size] do
-    let ix := msg.instructions[k]!
-    let program := if ix.program < msg.keys.size then Base58.encode msg.keys[ix.program]! else "(from an address table)"
-    IO.println s!"instruction  {k}: {program} · {ix.accounts.size} accounts · {ix.data.size} bytes"
+  describe tx
   let r := bank.process tx verify
   IO.println s!"result       {if r.error == "" then "success" else r.error}"
   IO.println s!"fee          {Fmt.thousands r.fee} lamports{if r.charged then "" else " (not charged: the transaction was refused before it could run)"}"
