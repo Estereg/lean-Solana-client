@@ -19,11 +19,11 @@ def encode (data : ByteArray) : String := Id.run do
     while carry > 0 do
       digits := digits.push (carry % 58)
       carry := carry / 58
-  let mut out := ByteArray.emptyWithCapacity (zeros + digits.size)
+  let mut out := ByteArray.emptyWithCapacity (data.size + digits.size)
   for _ in [0:zeros] do
     out := out.push 49
   for i in [0:digits.size] do
-    out := out.push alphabet[digits[digits.size - 1 - i]!.toNat]!
+    out := out.push alphabet[(digits[digits.size - 1 - i]! % 58).toNat]!
   return String.fromUTF8! out
 
 /-- Decodes Base58 text. Returns an empty array if a character is not in the alphabet. -/
@@ -48,7 +48,7 @@ def decode (text : String) : ByteArray := Id.run do
     while carry > 0 do
       bytes := bytes.push (carry &&& 0xFF)
       carry := carry >>> 8
-  let mut out := ByteArray.emptyWithCapacity (zeros + bytes.size)
+  let mut out := ByteArray.emptyWithCapacity chars.size
   for _ in [0:zeros] do
     out := out.push 0
   for i in [0:bytes.size] do

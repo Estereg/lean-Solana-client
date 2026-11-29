@@ -195,6 +195,9 @@ def sha256K : Array UInt32 := #[
 /-- SHA-256's compression function (FIPS 180-4), over `blocks` 64-byte blocks of `data` from `off`.
 `state` is the eight working words h0 to h7, four bytes each, least significant byte first. -/
 def sha256Blocks (state0 : ByteArray) (data : ByteArray) (off blocks : Nat) : ByteArray := Id.run do
+  -- (the state's eight words and every block must be there)
+  if state0.size < 32 || blocks > data.size / 64 || off > data.size - 64 * blocks then
+    return state0
   let mut state := state0
   for block in [0:blocks] do
     let at_ := off + 64 * block

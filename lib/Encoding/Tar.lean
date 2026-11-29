@@ -22,16 +22,19 @@ structure Header where
 
 def invalid : Header := ⟨0, "", 0⟩
 
+/-- No file is larger than this (256 TiB); a header that says otherwise is not valid. -/
+def maxSize : Nat := 0x1000000000000
+
 /-- An octal number in a field of `n` bytes, ended by a space or a zero byte. -/
 def octal (b : ByteArray) (o n : Nat) : Nat := Id.run do
-  let mut v := 0
+  let mut v : UInt64 := 0
   for i in [0:n] do
     let c := b[o + i]!
     if c >= 48 && c <= 55 then
-      v := v * 8 + (c.toNat - 48)
+      v := v * 8 + (c - 48).toUInt64
     else if c != 32 || v != 0 then
-      return v
-  return v
+      return v.toNat
+  return v.toNat
 
 /-- A size field: octal, or, if its first byte has the top bit set, a big-endian binary number. -/
 def number (b : ByteArray) (o n : Nat) : Nat := Id.run do
@@ -39,6 +42,8 @@ def number (b : ByteArray) (o n : Nat) : Nat := Id.run do
     return octal b o n
   let mut v := (b[o]! &&& 0x7F).toNat
   for i in [1:n] do
+    if v > maxSize then
+      return v
     v := v * 256 + b[o + i]!.toNat
   return v
 
@@ -54,18 +59,18 @@ def header (b : ByteArray) (o : Nat) : Header := Id.run do
   if o + 512 > b.size then
     return invalid
   -- the checksum is the sum of the block's bytes with the checksum field itself read as spaces
-  let mut sum := 0
+  let mut sum : UInt64 := 0
   let mut zero := true
   for i in [0:512] do
     let c := b[o + i]!
     if c != 0 then
       zero := false
-    sum := sum + (if i >= 148 && i < 156 then 32 else c.toNat)
+    sum := sum + (if i >= 148 && i < 156 then 32 else c.toUInt64)
   if zero then
     return ⟨3, "", 0⟩
-  if octal b (o + 148) 8 != sum then
-    return invalid
   let size := number b (o + 124) 12
+  if octal b (o + 148) 8 != sum.toNat || size > maxSize then
+    return invalid
   let kind := b[o + 156]!
   let short := text b o 100
   -- the "ustar" format keeps the front of a long path in a second field
@@ -76,6 +81,8 @@ def header (b : ByteArray) (o : Nat) : Header := Id.run do
   return ⟨2, front ++ short, if kind >= 49 && kind <= 54 then 0 else size⟩
 
 /-- How many bytes a file of `size` bytes takes in the archive after its header. -/
-def padded (size : Nat) : Nat := (size + 511) / 512 * 512
+def padded (size : Nat) : Nat :=
+  let a := min size maxSize + 511
+  a - a % 512
 
 end Tar

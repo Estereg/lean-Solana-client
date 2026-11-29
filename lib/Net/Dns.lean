@@ -18,7 +18,7 @@ def nameserver : IO UInt32 := do
   let key := "nameserver".toUTF8
   let mut lineStart := 0
   for i in [0:conf.size + 1] do
-    if i == conf.size || conf[i]! == 10 then
+    if i >= conf.size || conf[i]! == 10 then
       if Wire.eqAt conf lineStart key 0 key.size then
         let mut s := lineStart + key.size
         while s < i && (conf[s]! == 32 || conf[s]! == 9) do
@@ -43,7 +43,7 @@ def query (host : String) (id : UInt16) : ByteArray := Id.run do
     q := q.push x
   let mut start := 0
   for i in [0:name.size + 1] do
-    if i == name.size || name[i]! == 46 then
+    if i >= name.size || name[i]! == 46 then
       q := q.push (i - start).toUInt8
       for j in [start:i] do
         q := q.push name[j]!
@@ -78,17 +78,17 @@ def firstA (b : ByteArray) (id : UInt16) : UInt32 := Id.run do
     o := Wire.adv b (skipName b o) 4
   for _ in [0:an] do
     o := skipName b o
-    if !(Wire.ok (Wire.adv b o 10)) then
+    if o > b.size - 10 then
       return 0
     let ty := (b[o]!.toNat <<< 8) ||| b[o + 1]!.toNat
     let rdlen := (b[o + 8]!.toNat <<< 8) ||| b[o + 9]!.toNat
     let rdata := o + 10
-    o := Wire.adv b rdata rdlen
-    if !(Wire.ok o) then
+    if rdata + rdlen > b.size then
       return 0
     if ty == 1 && rdlen == 4 then
       return (b[rdata]!.toUInt32 <<< 24) ||| (b[rdata + 1]!.toUInt32 <<< 16) |||
         (b[rdata + 2]!.toUInt32 <<< 8) ||| b[rdata + 3]!.toUInt32
+    o := rdata + rdlen
   return 0
 
 /-- Resolves a host name (or dotted-quad literal) to an IPv4 address; 0 on failure. -/
@@ -102,7 +102,7 @@ def resolve (host : String) : IO UInt32 := do
     return 0
   Sys.setTimeout fd 20 1500
   let rnd ← IO.getRandomBytes 2
-  let id := (rnd[0]!.toUInt16 <<< 8) ||| rnd[1]!.toUInt16
+  let id := (Fast.le16 rnd 0).toUInt16
   let mut answer : UInt32 := 0
   for _ in [0:3] do
     let _ ← Sys.sendTo fd ns 53 (query host id)
