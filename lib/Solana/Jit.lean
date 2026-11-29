@@ -99,7 +99,12 @@ def cWrite : Nat := 46
 /-- For each region: where its first mapped byte is inside the array that holds it. -/
 def cOffset : Nat := 66
 def cFrames : Nat := 72
-def cpuWords : Nat := cFrames + 6 * Sbpf.maxDepth
+/-- `cFrames + 6 * Sbpf.maxDepth` (written out: an array of this size is then seen to have it). -/
+def cpuWords : Nat := 456
+
+/-- Where the six words saved for call `n` in progress begin. (`n` is below `Sbpf.maxDepth`: the remainder
+only makes that visible.) -/
+@[inline] def frame (n : UInt64) : Nat := cFrames + 6 * (n % Sbpf.maxDepth.toUInt64).toNat
 
 -- ------------------------------------------------------------ x86-64, as much of it as is needed
 
@@ -176,9 +181,13 @@ def jumpIf (b : ByteArray) (cc : UInt64) : ByteArray :=
 
 def jump (b : ByteArray) : ByteArray := Fast.push32 (b.push 0xE9) 0
 
+/-- Writes the four bytes `v` at `at_`, in what is already emitted. -/
+def patch (b : ByteArray) (at_ : Nat) (v : UInt64) : ByteArray :=
+  if b.size < 4 || at_ > b.size - 4 then b else Fast.put32 b at_ v
+
 /-- Makes the jump whose last four bytes are at `site` go to `target`. -/
 def aim (b : ByteArray) (site target : Nat) : ByteArray :=
-  Fast.put32 b site (target.toUInt64 - (site.toUInt64 + 4))
+  patch b site (target.toUInt64 - (site.toUInt64 + 4))
 
 def jumpTo (b : ByteArray) (target : Nat) : ByteArray :=
   let b := jump b
@@ -237,9 +246,8 @@ def classOf (word : UInt64) (pc count : Nat) (syscall call : UInt64) (v3 : Bool)
 @[inline] def jumpTarget (word : UInt64) (pc : Nat) : UInt64 :=
   (pc + 1).toUInt64 + Sbpf.sext16 (word >>> 16)
 
-/-- How each instruction is handled (`classOf`, and 3 for the second half of a two-slot constant), and
-which instructions begin a block. -/
-def survey (code syscalls calls : Array UInt64) (count entry : Nat) (v3 : Bool) : ByteArray × ByteArray := Id.run do
+/-- How each instruction is handled (`classOf`, and 3 for the second half of a two-slot constant). -/
+def kinds (code syscalls calls : Array UInt64) (count : Nat) (v3 : Bool) : ByteArray := Id.run do
   let mut kind := Fast.zeroed (count + 1) (count + 1)
   let mut pc := 0
   while pc < count do
@@ -251,6 +259,10 @@ def survey (code syscalls calls : Array UInt64) (count entry : Nat) (v3 : Bool) 
       pc := pc + 2
     else
       pc := pc + 1
+  return kind
+
+/-- Which instructions begin a block. -/
+def blockStarts (kind : ByteArray) (code calls : Array UInt64) (count entry : Nat) (v3 : Bool) : ByteArray := Id.run do
   let mut starts := Fast.zeroed (count + 1) (count + 1)
   starts := starts.set! 0 1
   if entry < count then
@@ -264,17 +276,15 @@ def survey (code syscalls calls : Array UInt64) (count entry : Nat) (v3 : Bool) 
     if k == 1 then
       let word := code[at_]!
       let opc := word &&& 0xFF
-      if opc == 0x85 then
-        starts := starts.set! (callTarget word at_ calls[at_]! v3).toNat 1
-      else if opc != 0x95 && opc != 0x8d then
-        let target := jumpTarget word at_
+      if opc != 0x95 && opc != 0x8d then
+        let target := if opc == 0x85 then callTarget word at_ calls[at_]! v3 else jumpTarget word at_
         if target < count.toUInt64 then
           starts := starts.set! target.toNat 1
-  -- nothing begins in the second half of a constant
+  -- nothing begins in the second half of a constant, or past the last instruction
   for at_ in [0:count] do
     if kind[at_]! == 3 then
       starts := starts.set! at_ 0
-  return (kind, starts)
+  return starts.set! count 0
 
 /-- How many instructions the block that begins at `pc` runs. -/
 def blockLength (kind starts : ByteArray) (count pc : Nat) : Nat := Id.run do
@@ -308,7 +318,7 @@ def address (b : ByteArray) (base off width : UInt64) (write : Bool) : ByteArray
   let b := jumpIf b 7
   let b := rr b 0 0x89 rax rax                                  -- mov eax, eax: the offset in the region
   let b := rx b 1 0x2B rax rbp rdx 3 (slot cLow)                -- sub rax, [low]
-  let b := rx b 1 0x3B rax rbp rdx 3 (slot ((if write then cWrite else cRead) + 5 * width.toNat))
+  let b := rx b 1 0x3B rax rbp rdx 3 (slot (if write then cWrite else cRead) + 40 * width)
   let b := jumpIf b 3
   rx b 1 0x03 rax rbp rdx 3 (slot cBase)                        -- add rax, [base]
 
@@ -348,10 +358,10 @@ The code is entered at its first byte with rdi = `cpu`, rsi = the memory, rdx = 
 returns with `cpu[cPc]` naming the instruction the interpreter is to carry out next. -/
 def compile (code syscalls calls : Array UInt64) (count entry : Nat) (v3 : Bool) (textAddr roRegion : UInt64)
     : ByteArray × ByteArray := Id.run do
-  if count == 0 || count > 0x1000000 || syscalls.size < count || calls.size < count || !(frameSafe code) then
+  if count == 0 || count > 0x1000000 || code.size < count || syscalls.size < count || calls.size < count || !(frameSafe code) then
     return (ByteArray.empty, ByteArray.empty)
-  let (kind, starts0) := survey code syscalls calls count entry v3
-  let mut starts := starts0
+  let kind := kinds code syscalls calls count v3
+  let mut starts := blockStarts kind code calls count entry v3
   let mut b := ByteArray.emptyWithCapacity (count * 24 + 4096)
 
   -- Entry: keep the caller's registers, find the regions, load the program's registers.
@@ -406,8 +416,7 @@ def compile (code syscalls calls : Array UInt64) (count entry : Nat) (v3 : Bool)
   -- ways out for an instruction that cannot be carried out here (see `fault`)
   let mut faults : Array UInt64 := Array.emptyWithCapacity 1024
   let mut pc := 0
-  let mut ran := 0       -- instructions of the current block already translated
-  let mut length := 0     -- how many the block has
+  let mut uncounted : UInt64 := 0   -- instructions of the current block counted and not yet translated
   let mut open_ := false
   while pc < count do
     let k := kind[pc]!
@@ -425,14 +434,13 @@ def compile (code syscalls calls : Array UInt64) (count entry : Nat) (v3 : Bool)
         pc := pc + 1
         continue
       starts := starts.set! pc 1
-      b := Fast.put32 b (table + 4 * pc) (b.size - table).toUInt64
-      length := blockLength kind starts count pc
-      ran := 0
+      b := patch b (table + 4 * pc) (b.size - table).toUInt64
+      uncounted := (blockLength kind starts count pc).toUInt64
       open_ := true
-      b := ri b 1 0 r15 length.toUInt64
+      b := ri b 1 0 r15 uncounted
       b := rm b 1 0x3B r15 rbp (slot cBudget)
       b := jumpIf b 7
-      faults := fault faults (b.size - 4) pc length.toUInt64
+      faults := fault faults (b.size - 4) pc uncounted
     let word := code[pc]!
     let opc := word &&& 0xFF
     let cls := opc &&& 7
@@ -443,8 +451,6 @@ def compile (code syscalls calls : Array UInt64) (count entry : Nat) (v3 : Bool)
     let off := Sbpf.sext16 (word >>> 16)
     let imm32 := word >>> 32
     let imm := Sbpf.sext32 imm32
-    let uncounted := (length - ran).toUInt64
-    let mut step := 1
     if cls == 7 || cls == 4 then
       let w : UInt64 := if cls == 7 then 1 else 0
       let dh := hostOf d
@@ -588,13 +594,12 @@ def compile (code syscalls calls : Array UInt64) (count entry : Nat) (v3 : Bool)
         b := jumpIf b cc
         jumps := (jumps.push (b.size - 4).toUInt64).push target
     else
-      -- a 64-bit constant, in two slots
-      b := loadConstant b (hostOf d) (imm32 ||| ((code[pc + 1]! >>> 32) <<< 32))
-      step := 2
-    ran := ran + 1
+      -- a 64-bit constant, in two slots (`classOf` saw that the second is there)
+      b := loadConstant b (hostOf d) (imm32 ||| (((if pc + 1 < count then code[pc + 1]! else 0) >>> 32) <<< 32))
+    uncounted := uncounted - 1
     if k == 1 then
       open_ := false
-    pc := pc + step
+    pc := pc + (if opc == 0x18 then 2 else 1)
   -- past the last instruction
   placed := placed.set! count b.size.toUInt64
   b := Fast.push32 (rm b 1 0xC7 0 rbp (slot cPc)) count.toUInt64
@@ -620,7 +625,7 @@ def compile (code syscalls calls : Array UInt64) (count entry : Nat) (v3 : Bool)
       b := Fast.push32 (rm b 1 0xC7 0 rbp (slot cPc)) faults[3 * i + 1]!
       b := jumpTo b leave
     b := aim b faults[3 * i]!.toNat at_
-  return (b, starts.set! count 0)
+  return (b, starts)
 
 /-- Fills in the parts of `cpu` that say where the program's memory is: the stack (region 2), the heap
 (3) and the input (4) in the memory array one after another, and the read-only part of the program's
@@ -638,7 +643,7 @@ def prepare (cpu0 : Array UInt64) (budget : UInt64) (heap inputLen : Nat) (roReg
       else if r == 4 then (Sbpf.stackBytes + heap).toUInt64 else if r == ro then roFile.toUInt64 else 0)
     for width in [0:4] do
       let bytes := if width == 0 then 1 else if width == 1 then 2 else if width == 2 then 4 else 8
-      let reach := if size >= bytes then (size - bytes + 1).toUInt64 else 0
+      let reach := if size >= bytes then (size - bytes).toUInt64 + 1 else 0
       cpu := cpu.set! (cRead + 5 * width + r) reach
       cpu := cpu.set! (cWrite + 5 * width + r) (if writable then reach else 0)
   return cpu
@@ -647,11 +652,13 @@ def prepare (cpu0 : Array UInt64) (budget : UInt64) (heap inputLen : Nat) (roReg
 bytes from offset `low`, to read, or to read and write. Anything else there goes to the interpreter,
 which knows where each account's data ends, and then moves the stretch. -/
 def window (cpu0 : Array UInt64) (heap : Nat) (stretch : Nat × Nat × Bool) : Array UInt64 := Id.run do
+  if cpu0.size < cpuWords then   -- (never: `cpu` is laid out as above)
+    return cpu0
   let (low, size, writable) := stretch
-  let mut cpu := (cpu0.set! (cLow + 4) low.toUInt64).set! (cOffset + 4) (Sbpf.stackBytes + heap + low).toUInt64
+  let mut cpu := (cpu0.set! (cLow + 4) low.toUInt64).set! (cOffset + 4) ((Sbpf.stackBytes + heap).toUInt64 + low.toUInt64)
   for width in [0:4] do
     let bytes := if width == 0 then 1 else if width == 1 then 2 else if width == 2 then 4 else 8
-    let reach := if size >= bytes then (size - bytes + 1).toUInt64 else 0
+    let reach := if size >= bytes then (size - bytes).toUInt64 + 1 else 0
     cpu := cpu.set! (cRead + 5 * width + 4) reach
     cpu := cpu.set! (cWrite + 5 * width + 4) (if writable then reach else 0)
   return cpu
