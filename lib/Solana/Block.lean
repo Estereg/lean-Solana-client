@@ -65,7 +65,7 @@ def printable (b : ByteArray) : String := Id.run do
 /-- Which of `candidates` (32-byte keys, back to back) signed `root`? Returns its offset, or `Wire.bad`.
 `hint` (an offset, or `Wire.bad`) is tried first. -/
 def signer (candidates : ByteArray) (hint : Nat) (signature root : ByteArray) : Nat := Id.run do
-  if hint + 32 <= candidates.size && Ed25519.verify (candidates.extract hint (hint + 32)) signature root then
+  if hint < candidates.size && hint + 32 <= candidates.size && Ed25519.verify (candidates.extract hint (hint + 32)) signature root then
     return hint
   for i in [0:candidates.size / 32] do
     if 32 * i != hint && Ed25519.verify (candidates.extract (32 * i) (32 * i + 32)) signature root then
@@ -138,12 +138,12 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
     return failed "the last shred does not end the slot"
   -- 4-6: entries, proof of history, transaction signatures
   let mut hash := previous
-  let mut entries := 0
-  let mut ticks := 0
-  let mut transactions := 0
-  let mut signatures := 0
+  let mut entries : UInt64 := 0
+  let mut ticks : UInt64 := 0
+  let mut transactions : UInt64 := 0
+  let mut signatures : UInt64 := 0
   let mut hashes : UInt64 := 0
-  let mut bytes := 0
+  let mut bytes : UInt64 := 0
   let mut parentId := ByteArray.empty
   let mut bankHash := ByteArray.empty
   let mut producer := ""
@@ -151,7 +151,7 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
   let mut firstMixin := ByteArray.empty
   let mut firstHash := ByteArray.empty
   for batch in batches shreds do
-    bytes := bytes + batch.size
+    bytes := bytes + batch.size.toUInt64
     if batch.size >= 13 && Wire.u64 batch 0 == 0 then
       -- a block marker instead of entries: version, kind, length, contents
       let length := (Wire.u16 batch 11).toNat
@@ -183,7 +183,7 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
              return failed s!"a transaction in entry {entries} has an invalid signature"
            for s in tx.signatures do
              sigs := sigs.push s
-           signatures := signatures + tx.signatures.size
+           signatures := signatures + tx.signatures.size.toUInt64
          let mixin := Entry.signatureRoot sigs
          if entries == 0 then
            firstCount := e.numHashes
@@ -195,11 +195,12 @@ def verifyWith (shreds : Array ByteArray) (candidates : ByteArray) (hint : Nat) 
            hashes := hashes + e.numHashes
          hash := e.hash
          entries := entries + 1
-         transactions := transactions + e.count
+         transactions := transactions + e.count.toUInt64
          if e.count == 0 then
            ticks := ticks + 1
-  return ⟨"", first.slot, first.slot - first.parentOffset, candidates.extract leaderAt (leaderAt + 32), shreds.size, sets,
-    entries, ticks, transactions, signatures, hashes, previous.size == 32, hash, bytes, parentId, bankHash, producer,
+  let leader := if leaderAt < candidates.size then candidates.extract leaderAt (leaderAt + 32) else ByteArray.empty
+  return ⟨"", first.slot, first.slot - first.parentOffset, leader, shreds.size, sets,
+    entries.toNat, ticks.toNat, transactions.toNat, signatures.toNat, hashes, previous.size == 32, hash, bytes.toNat, parentId, bankHash, producer,
     Shred.chainedRoot shreds[0]! first, firstCount, firstMixin, firstHash⟩
 
 /-- Checks a block whose shreds have not been looked at yet. -/

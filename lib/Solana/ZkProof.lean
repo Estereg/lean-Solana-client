@@ -31,7 +31,7 @@ open Ed25519
 /-- The second generator, H: G's encoding hashed (SHA3-512) to a point, so that nobody knows how the two are related. -/
 def h : Point := Ristretto.fromUniform (Keccak.sponge (Ristretto.encode basePoint) 6 72 64)
 
-/-- `Σ sᵢ·Pᵢ` with one chain of doublings; scalars are 32 little-endian bytes. -/
+/-- `Σ sᵢ·Pᵢ` over the pairs there are, with one chain of doublings; scalars are 32 little-endian bytes. -/
 def combine (scalars : Array ByteArray) (points : Array Point) : Point := Id.run do
   let mut tables : Array (Array Point) := Array.emptyWithCapacity points.size
   for q in points do
@@ -39,10 +39,11 @@ def combine (scalars : Array ByteArray) (points : Array Point) : Point := Id.run
   let mut r := Point.identity
   for i in [0:64] do
     r := Point.dbl (Point.dbl (Point.dbl (Point.dbl r)))
-    for k in [0:points.size] do
+    for k in [0:min scalars.size tables.size] do
       let n := nibble scalars[k]! (63 - i)
-      if n != 0 then
-        r := Point.add r tables[k]![n]!
+      let multiples := tables[k]!
+      if n != 0 && n < multiples.size then
+        r := Point.add r multiples[n]!
   return r
 
 /-- The transcript a proof of this kind starts from. -/
@@ -57,7 +58,8 @@ def challenge (t : Merlin.Transcript) (label : String) : Merlin.Transcript × By
 /-- How the point that is nothing (the sum's zero) is written. -/
 def noPoint : ByteArray := Fast.pushZeros ByteArray.empty 32
 
-def part (d : ByteArray) (i : Nat) : ByteArray := d.extract (32 * i) (32 * i + 32)
+/-- Part `i` of `d`: empty past its end. -/
+def part (d : ByteArray) (i : Nat) : ByteArray := if i < d.size then d.extract (32 * i) (32 * i + 32) else ByteArray.empty
 
 /-- The points written in the first `count` parts of `d`: fewer, if one of them is not a point. -/
 def points (d : ByteArray) (count : Nat) : Array Point := Id.run do
@@ -175,16 +177,18 @@ def validity (d : ByteArray) (handles : Nat) (batched : Bool) (label : String) :
   let width := 32 * (handles + 1)
   -- the commitment and the handles the equations are about
   let mut about : Array Point := Array.emptyWithCapacity (handles + 1)
+  let mut scale := scOne
   if batched then
     t := (t.append "grouped-ciphertext-lo" (d.extract (32 * handles) (32 * handles + width))).append "grouped-ciphertext-hi" (d.extract (32 * handles + width) (32 * handles + 2 * width))
-    let (u, scale) := challenge ((t.append "dom-sep" "batched-validity-proof".toUTF8).append64 "handles" handles.toUInt64) "t"
+    let (u, s) := challenge ((t.append "dom-sep" "batched-validity-proof".toUTF8).append64 "handles" handles.toUInt64) "t"
     t := u
-    for k in [0:handles + 1] do
-      about := about.push (combine #[scOne, scale] #[q[handles + k]!, q[2 * handles + 1 + k]!])
+    scale := s
   else
     t := t.append "grouped-ciphertext" (d.extract (32 * handles) (32 * handles + width))
-    for k in [0:handles + 1] do
-      about := about.push q[handles + k]!
+  for k in [0:handles + 1] do
+    -- (a batch has its high half's points after the low half's: the size was checked above)
+    let low := q[handles + k]!
+    about := about.push (if batched && 2 * handles + 1 + k < q.size then combine #[scOne, scale] #[low, q[2 * handles + 1 + k]!] else low)
   t := (t.append "dom-sep" "validity-proof".toUTF8).append64 "handles" handles.toUInt64
   let proof := d.extract (32 * count) d.size
   for k in [0:handles + 1] do
@@ -220,15 +224,20 @@ times (a pair L, R each time) down to two numbers a and b. All of it is one sum 
 Parts: eight commitments (unused ones zero) and eight bit counts as bytes; then A, S, T₁, T₂, t_x,
 its blinding, the bits' blinding, the pairs L, R, and a, b. -/
 def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
+  if d.size < 264 then
+    return false
   let mut count := 0
   while count < 8 && part d count != noPoint do
     count := count + 1
-  let mut total := 0
+  -- the bit counts of the amounts there are
+  let mut widths := ByteArray.emptyWithCapacity 8
+  let mut total : UInt64 := 0
   let mut sound : Bool := count > 0
   for i in [0:8] do
-    let width := d[256 + i]!.toNat
+    let width := d[256 + i]!
     if i < count then
-      total := total + width
+      widths := widths.push width
+      total := total + width.toUInt64
       sound := sound && width >= 1 && width <= 64
     else
       sound := sound && width == 0 && part d i == noPoint
@@ -238,7 +247,7 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
   let commitments := points d count
   let opening := points proof 4
   let folds := points (proof.extract 224 proof.size) (2 * rounds)
-  if !sound || total != bits || commitments.size != count || opening.size != 4 || folds.size != 2 * rounds
+  if !sound || total != bits.toUInt64 || commitments.size != count || opening.size != 4 || folds.size != 2 * rounds
       || !(present proof #[0, 1, 2, 3]) || !(canonical proof #[4, 5, 6, last, last + 1]) then
     return false
   -- the challenges
@@ -277,13 +286,15 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
     inverseSquares := inverseSquares.push (scMul inverse inverse)
   let mut s : Array ByteArray := Array.emptyWithCapacity bits
   s := s.push allInverse
-  let mut lg := 0
-  let mut half := 1
-  for i in [1:bits] do
-    if i == 2 * half then
-      half := i
-      lg := lg + 1
-    s := s.push (scMul s[i - half]! squares[rounds - 1 - lg]!)
+  for lg in [0:rounds] do
+    -- twice as many: each so far, and each times this round's square
+    if s.size >= bits then
+      return false
+    for i in [0:s.size] do
+      s := s.push (scMul s[i]! squares[rounds - 1 - lg]!)
+  -- (the rounds must fold exactly `bits` positions)
+  if s.size != bits then
+    return false
   -- what the polynomial's constant term must be, given y and z
   let zz := scMul z z
   let mut sumY := scZero
@@ -293,8 +304,8 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
     yPower := scMul yPower y
   let mut delta := scMul (scSub z zz) sumY
   let mut zPower := scMul zz z
-  for j in [0:count] do
-    delta := scSub delta (scMul zPower (scalarOf (0xFFFFFFFFFFFFFFFF >>> (64 - d[256 + j]!.toUInt64))))
+  for width in widths do
+    delta := scSub delta (scMul zPower (scalarOf (0xFFFFFFFFFFFFFFFF >>> (64 - width.toUInt64))))
     zPower := scMul zPower z
   -- the sum: the proof's points, G and H, the fold pairs, the two chains of generators, the commitments
   let mut scalars : Array ByteArray := #[scOne, x, scMul e x, scMul e (scMul x x), scNeg (scAdd (part proof 6) (scMul e (part proof 5))),
@@ -316,10 +327,13 @@ def rangeProof (d : ByteArray) (bits : Nat) : Bool := Id.run do
   yPower := scOne
   zPower := zz
   let mut i := 0
-  for j in [0:count] do
+  for width in widths do
     let mut two := zPower
-    for _ in [0:d[256 + j]!.toNat] do
-      scalars := scalars.push (scAdd z (scMul yPower (scSub two (scMul b s[bits - 1 - i]!))))
+    for _ in [0:width.toNat] do
+      -- (the widths add up to `bits`)
+      if i >= bits then
+        return false
+      scalars := scalars.push (scAdd z (scMul yPower (scSub two (scMul b s[s.size - 1 - i]!))))
       pts := pts.push chainH[i]!
       yPower := scMul yPower yInverse
       two := scAdd two two

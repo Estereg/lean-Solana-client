@@ -226,7 +226,7 @@ fixed-width counts, and carries its compute budget in the message:
     · addresses · settings · per instruction: program, account count, data length (4)
     · per instruction: account indexes, data · signatures -/
 def parseV1 (b : ByteArray) (at_ : Nat) : Transaction × Nat := Id.run do
-  if !(Wire.ok (Wire.adv b at_ 42)) then
+  if b.size < 42 || at_ > b.size - 42 then
     return (failed "the message header is truncated", Wire.bad)
   let signers := (Wire.u8 b (at_ + 1)).toNat
   let mask := Wire.u32 b (at_ + 4)
@@ -248,11 +248,11 @@ def parseV1 (b : ByteArray) (at_ : Nat) : Transaction × Nat := Id.run do
     let h := headersAt + 4 * i
     let accounts := (Wire.u8 b (h + 1)).toNat
     let dataLen := (Wire.u16 b (h + 2)).toNat
-    if o + accounts + dataLen > b.size then
+    if o > b.size || o + accounts + dataLen > b.size then
       return (failed "an instruction is truncated", Wire.bad)
     instructions := instructions.push ⟨(Wire.u8 b h).toNat, b.extract o (o + accounts), b.extract (o + accounts) (o + accounts + dataLen)⟩
     o := o + accounts + dataLen
-  if o + 64 * signers > b.size then
+  if o > b.size || o + 64 * signers > b.size then
     return (failed "the signatures are truncated", Wire.bad)
   let mut signatures : Array ByteArray := Array.emptyWithCapacity signers
   for i in [0:signers] do
@@ -268,11 +268,11 @@ def parseAt (b : ByteArray) (at_ : Nat) : Transaction × Nat := Id.run do
   if Wire.u8 b at_ == 0x81 then
     return parseV1 b at_
   let count := Wire.varint b at_
-  let mut o := Wire.skipN b (Wire.skipVarint b at_) count 64
-  if !(Wire.ok o) || count == 0 then
-    return (failed "the signatures are truncated", Wire.bad)
-  let mut signatures : Array ByteArray := Array.emptyWithCapacity count.toNat
   let first := Wire.skipVarint b at_
+  if count == 0 || first > b.size || count.toNat > (b.size - first) / 64 then
+    return (failed "the signatures are truncated", Wire.bad)
+  let mut o := first + 64 * count.toNat
+  let mut signatures : Array ByteArray := Array.emptyWithCapacity count.toNat
   for i in [0:count.toNat] do
     signatures := signatures.push (b.extract (first + 64 * i) (first + 64 * i + 64))
   let start := o
@@ -290,9 +290,10 @@ def parseAt (b : ByteArray) (at_ : Nat) : Transaction × Nat := Id.run do
   o := o + 3
   let keyCount := Wire.varint b o
   let keysAt := Wire.skipVarint b o
-  o := Wire.adv b (Wire.skipN b keysAt keyCount 32) 32
-  if !(Wire.ok o) then
+  -- the keys, then the blockhash
+  if keysAt > b.size || keyCount.toNat >= (b.size - keysAt) / 32 then
     return (failed "the account keys are truncated", Wire.bad)
+  o := keysAt + 32 * keyCount.toNat + 32
   let mut keys : Array ByteArray := Array.emptyWithCapacity keyCount.toNat
   for i in [0:keyCount.toNat] do
     keys := keys.push (b.extract (keysAt + 32 * i) (keysAt + 32 * i + 32))
@@ -323,7 +324,7 @@ def parseAt (b : ByteArray) (at_ : Nat) : Transaction × Nat := Id.run do
       let next := afterBytes b readonlyAt
       if !(Wire.ok next) then
         return (failed "an address table lookup is truncated", Wire.bad)
-      lookups := lookups.push ⟨b.extract o (o + 32), bytesAt b writableAt, bytesAt b readonlyAt⟩
+      lookups := lookups.push ⟨b.extract o writableAt, bytesAt b writableAt, bytesAt b readonlyAt⟩
       o := next
   return (⟨signatures, ⟨versioned, signers, readonlySigned, readonlyUnsigned, keys, blockhash, instructions, lookups, false,
     ByteArray.empty⟩, b.extract start o, ""⟩, o)

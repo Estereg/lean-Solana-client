@@ -49,6 +49,8 @@ def below (r0 : ChaCha.Rng) (range : UInt64) : UInt64 × ChaCha.Rng := Id.run do
 def before (a b : Snapshot.Voter) : Bool := Id.run do
   if a.stake != b.stake then
     return a.stake > b.stake
+  if a.vote.size < 32 || b.vote.size < 32 then
+    return false
   for i in [0:32] do
     if a.vote[i]! != b.vote[i]! then
       return a.vote[i]! > b.vote[i]!
@@ -67,13 +69,19 @@ def sorted (voters : Array Snapshot.Voter) : Array Snapshot.Voter := Id.run do
       let stop := if start + 2 * width < a.size then start + 2 * width else a.size
       let mut i := start
       let mut j := mid
-      while i < mid || j < stop do
-        if j >= stop || (i < mid && !(before a[j]! a[i]!)) then
-          merged := merged.push a[i]!
-          i := i + 1
-        else
+      while i < mid && j < stop do
+        if before a[j]! a[i]! then
           merged := merged.push a[j]!
           j := j + 1
+        else
+          merged := merged.push a[i]!
+          i := i + 1
+      while i < mid do
+        merged := merged.push a[i]!
+        i := i + 1
+      while j < stop do
+        merged := merged.push a[j]!
+        j := j + 1
       start := stop
     a := merged
     width := width * 2
@@ -109,7 +117,7 @@ def draw (voters : Array Snapshot.Voter) (epoch : UInt64) (slots repeat_ : Nat) 
     let mut low := 0
     let mut high := order.size - 1
     while low < high do
-      let mid := (low + high) / 2
+      let mid := high - (high - low + 1) / 2 -- the middle, rounded down
       if totals[mid]! <= chosen then
         low := mid + 1
       else
@@ -144,15 +152,14 @@ def table (m : Snapshot.Manifest) (what : Nat) : ByteArray := Id.run do
 /-- The identity that leads `slot` according to the table, or nothing if the table does not cover the slot. -/
 def leaderAt (t : ByteArray) (slot : UInt64) : ByteArray := Id.run do
   let mut o := 0
-  while o + 32 <= t.size do
+  while t.size >= 32 && o <= t.size - 32 do
     let first := Wire.u64 t (o + 8)
     let slots := Wire.u64 t (o + 16)
-    let leaders := (Wire.u64 t (o + 24)).toNat
-    let picks := o + 32 + 32 * leaders
+    let picks := Wire.skipN t (o + 32) (Wire.u64 t (o + 24)) 32
     if slot >= first && slot < first + slots then
-      let which := (Wire.u16 t (picks + 2 * ((slot - first).toNat / run))).toNat
+      let which := (Wire.u16 t (Wire.skipN t picks ((slot - first) / run.toUInt64) 2)).toNat
       return t.extract (o + 32 + 32 * which) (o + 64 + 32 * which)
-    o := picks + 2 * (slots.toNat / run)
+    o := Wire.skipN t picks (slots / run.toUInt64) 2
   return ByteArray.empty
 
 /-- The first slot and the slot after the last that the table covers (0 and 0 if it is empty). -/
@@ -160,14 +167,14 @@ def covers (t : ByteArray) : UInt64 × UInt64 := Id.run do
   let mut o := 0
   let mut low : UInt64 := 0
   let mut high : UInt64 := 0
-  while o + 32 <= t.size do
+  while t.size >= 32 && o <= t.size - 32 do
     let first := Wire.u64 t (o + 8)
     let slots := Wire.u64 t (o + 16)
     if low == 0 || first < low then
       low := first
     if first + slots > high then
       high := first + slots
-    o := o + 32 + 32 * (Wire.u64 t (o + 24)).toNat + 2 * (slots.toNat / run)
+    o := Wire.skipN t (Wire.skipN t (o + 32) (Wire.u64 t (o + 24)) 32) (slots / run.toUInt64) 2
   return (low, high)
 
 end LeaderSchedule

@@ -47,15 +47,17 @@ file, or of what has been read of it). With `ok` false, `dataLen` says
 whether more bytes could help: it is `Wire.bad` when the record is not valid
 at all. -/
 def stored (b : ByteArray) (o limit : Nat) : Stored := Id.run do
-  if o + headerSize > limit then
+  if limit < headerSize || o > limit - headerSize then
     return ⟨false, 0, 0, 0, 0, 0, 0, false, 0⟩
   let dataLen := (Wire.u64 b (o + 8)).toNat
   if dataLen > maxData then
     return ⟨false, 0, 0, 0, Wire.bad, 0, 0, false, 0⟩
   if o + headerSize + dataLen > limit then
     return ⟨false, 0, 0, 0, dataLen, 0, 0, false, 0⟩
+  -- the next record starts at a multiple of eight bytes from this one
+  let span := headerSize + dataLen + 7
   return ⟨true, o + 16, o + 64, o + headerSize, dataLen, Wire.u64 b (o + 48), Wire.u64 b (o + 56), b[o + 96]! != 0,
-    o + (headerSize + dataLen + 7) / 8 * 8⟩
+    o + span - span % 8⟩
 
 /-- The slot in the name of an account file, `accounts/<slot>.<id>`; `none` for any other name. -/
 def fileSlot (name : String) : Option UInt64 := Id.run do
@@ -67,7 +69,7 @@ def fileSlot (name : String) : Option UInt64 := Id.run do
   while o < b.size && b[o]! >= 48 && b[o]! <= 57 do
     slot := slot * 10 + (b[o]! - 48).toUInt64
     o := o + 1
-  if o == 9 || o + 1 >= b.size || b[o]! != 46 then
+  if o == 9 || o >= b.size - 1 || b[o]! != 46 then
     return none
   for i in [o + 1:b.size] do
     if b[i]! < 48 || b[i]! > 57 then
@@ -149,23 +151,16 @@ def Manifest.failed (why : String) : Manifest :=
   ⟨why, 0, 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, ByteArray.empty,
     0, ByteArray.empty, 0, 0, 0, Array.emptyWithCapacity 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, ByteArray.empty⟩
 
-/-- Skips a sequence of `count`-prefixed fixed-size elements. -/
-def skipSeq (b : ByteArray) (o size : Nat) : Nat :=
-  if !(Wire.ok o) || o + 8 > b.size then Wire.bad
-  else
-    let n := (Wire.u64 b o).toNat
-    if n > b.size then Wire.bad else Wire.adv b (o + 8) (n * size)
-
 /-- Reads a map of vote accounts (address, stake, account). Returns the offset after it, and the voters
 with stake if `keep` is set. An account is: lamports, data (length-prefixed), owner, executable, rent epoch. -/
 def voteAccounts (b : ByteArray) (start : Nat) (keep : Bool) : Nat × Array Voter × Nat := Id.run do
-  if !(Wire.ok start) || start + 8 > b.size then
+  if start > b.size || start + 8 > b.size then
     return (Wire.bad, Array.emptyWithCapacity 0, 0)
   let n := (Wire.u64 b start).toNat
   let mut o := start + 8
   let mut voters : Array Voter := Array.emptyWithCapacity (if keep then n else 0)
   for _ in [0:n] do
-    if o + 56 > b.size then
+    if o > b.size || o + 56 > b.size then
       return (Wire.bad, voters, 0)
     let stake := Wire.u64 b (o + 32)
     let dataLen := (Wire.u64 b (o + 48)).toNat
@@ -184,7 +179,7 @@ def voteAccounts (b : ByteArray) (start : Nat) (keep : Bool) : Nat × Array Vote
 
 /-- Skips `Stakes` after its vote accounts: delegations of `size` bytes each, two numbers, and the stake history. -/
 def restOfStakes (b : ByteArray) (o size : Nat) : Nat :=
-  skipSeq b (Wire.adv b (skipSeq b o size) 16) 32
+  Wire.skipVec b (Wire.adv b (Wire.skipVec b o size) 16) 32
 
 def parse (b : ByteArray) : Manifest := Id.run do
   -- the blockhash queue: index of the last hash, the last hash, a map of hashes, the maximum age
@@ -200,18 +195,19 @@ def parse (b : ByteArray) : Manifest := Id.run do
   let blockhashes := (Wire.u64 b o).toNat
   let lastHashIndex := Wire.u64 b 0
   let queueAt := o + 8
-  o := Wire.adv b (skipSeq b o 56) 8
-  let queue := if Wire.ok o then b.extract queueAt (queueAt + 56 * blockhashes) else ByteArray.empty
+  let queueEnd := Wire.skipVec b o 56
+  o := Wire.adv b queueEnd 8
+  let queue := if Wire.ok o then b.extract queueAt queueEnd else ByteArray.empty
   -- ancestors
-  o := skipSeq b o 16
-  if !(Wire.ok o) || o + 72 > b.size then
+  o := Wire.skipVec b o 16
+  if o > b.size || o + 72 > b.size then
     return Manifest.failed "manifest: blockhash queue does not parse"
   let hash := b.extract o (o + 32)
   let parentHash := b.extract (o + 32) (o + 64)
   let parentSlot := Wire.u64 b (o + 64)
   -- hard forks
-  o := skipSeq b (o + 72) 16
-  if !(Wire.ok o) || o + 41 > b.size then
+  o := Wire.skipVec b (o + 72) 16
+  if o > b.size || o + 41 > b.size then
     return Manifest.failed "manifest: hard forks do not parse"
   let transactionCount := Wire.u64 b o
   let tickHeight := Wire.u64 b (o + 8)
@@ -245,18 +241,20 @@ def parse (b : ByteArray) : Manifest := Id.run do
   o := o + 33 + 48
   -- the bank's stakes
   let (afterVotes, _, voteCount) := voteAccounts b o false
-  if !(Wire.ok afterVotes) || afterVotes + 8 > b.size then
+  if afterVotes > b.size || afterVotes + 8 > b.size then
     return Manifest.failed "manifest: vote accounts do not parse"
   let delegations := (Wire.u64 b afterVotes).toNat
   o := restOfStakes b afterVotes 96
   -- (each delegation is the stake account's address and 64 bytes that the account itself also holds)
-  let mut stakeKeys := ByteArray.emptyWithCapacity (if Wire.ok o then 32 * delegations else 0)
-  if Wire.ok o then
+  -- (if the stakes parse, there are no more delegations than bytes)
+  let found := Wire.ok o && delegations <= b.size
+  let mut stakeKeys := ByteArray.emptyWithCapacity (if found then 32 * delegations else 0)
+  if found then
     for k in [0:delegations] do
       stakeKeys := b.copySlice (afterVotes + 8 + 96 * k) stakeKeys stakeKeys.size 32
   -- three unused collections, then the old place of the epoch stakes, which must be empty
-  o := skipSeq b (skipSeq b (skipSeq b o 32) 32) 40
-  if !(Wire.ok o) || o + 9 > b.size then
+  o := Wire.skipVec b (Wire.skipVec b (Wire.skipVec b o 32) 32) 40
+  if o > b.size || o + 9 > b.size then
     return Manifest.failed "manifest: stakes do not parse"
   if Wire.u64 b o != 0 then
     return Manifest.failed "manifest: epoch stakes in the old format"
@@ -266,16 +264,19 @@ def parse (b : ByteArray) : Manifest := Id.run do
     return Manifest.failed "manifest too short"
   let storages := (Wire.u64 b o).toNat
   o := o + 8
+  -- (a storage takes 16 bytes or more)
+  if storages > b.size then
+    return Manifest.failed "manifest: storage list does not parse"
   for _ in [0:storages] do
-    o := skipSeq b (Wire.adv b o 8) 16
+    o := Wire.skipVec b (Wire.adv b o 8) 16
     if !(Wire.ok o) then
       return Manifest.failed "manifest: storage list does not parse"
-  if o + 120 > b.size then
+  if o > b.size || o + 120 > b.size then
     return Manifest.failed "manifest too short"
   if Wire.u64 b (o + 8) != slot then
     return Manifest.failed "manifest: the accounts database is for another slot"
-  o := skipSeq b (skipSeq b (o + 120) 8) 40
-  if !(Wire.ok o) then
+  o := Wire.skipVec b (Wire.skipVec b (o + 120) 8) 40
+  if o > b.size then
     return Manifest.failed "manifest: historical roots do not parse"
   -- fields added over time; a manifest may end before any of them
   let mut lamportsPerSignature : UInt64 := 0
@@ -287,13 +288,13 @@ def parse (b : ByteArray) : Manifest := Id.run do
     o := o + 8
   if o < b.size then
     o := if b[o]! == 1 then Wire.adv b o 89 else o + 1
-  if Wire.ok o && o < b.size then
+  if o < b.size then
     o := if b[o]! == 1 then Wire.adv b o 33 else o + 1
-  if Wire.ok o && o + 8 <= b.size then
+  if o < b.size && o + 8 <= b.size then
     let n := (Wire.u64 b o).toNat
     o := o + 8
     for _ in [0:n] do
-      if !(Wire.ok o) || o + 12 > b.size then
+      if o > b.size || o + 12 > b.size then
         return Manifest.failed "manifest: epoch stakes do not parse"
       let forEpoch := Wire.u64 b o
       if Wire.u32 b (o + 8) != 0 then
@@ -301,14 +302,14 @@ def parse (b : ByteArray) : Manifest := Id.run do
       let (afterVotes, voters, _) := voteAccounts b (o + 12) true
       -- delegations here carry one more number each; then the total, the nodes' vote accounts, the authorised voters
       o := restOfStakes b afterVotes 104
-      if !(Wire.ok o) || o + 16 > b.size then
+      if o > b.size || o + 16 > b.size || Wire.u64 b (o + 8) > b.size.toUInt64 then
         return Manifest.failed "manifest: epoch stakes do not parse"
       let total := Wire.u64 b o
       let nodes := (Wire.u64 b (o + 8)).toNat
       o := o + 16
       for _ in [0:nodes] do
-        o := Wire.adv b (skipSeq b (Wire.adv b o 32) 32) 8
-      o := skipSeq b o 64
+        o := Wire.adv b (Wire.skipVec b (Wire.adv b o 32) 32) 8
+      o := Wire.skipVec b o 64
       epochStakes := epochStakes.push ⟨forEpoch, total, voters⟩
   if !(Wire.ok o) then
     return Manifest.failed "manifest: epoch stakes do not parse"

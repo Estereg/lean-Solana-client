@@ -121,9 +121,11 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
   if naddrs > 16 then
     q := bad
   let mut ips : Array UInt32 := Array.emptyWithCapacity 4
-  for _ in [0:naddrs.toNat] do
+  for _ in [0:(min naddrs 16).toNat] do
     let tag := u32 b q
-    if tag == 0 then
+    if q >= b.size then
+      q := bad
+    else if tag == 0 then
       ips := ips.push ((u8 b (q + 4) <<< 24) ||| (u8 b (q + 5) <<< 16) ||| (u8 b (q + 6) <<< 8) ||| u8 b (q + 7)).toUInt32
       q := adv b q 8
     else if tag == 1 then
@@ -143,9 +145,10 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
   let mut tvu : UInt64 := 0
   let mut rpc : UInt64 := 0
   let mut votes : UInt64 := 0
-  for _ in [0:nsock.toNat] do
+  for _ in [0:(min nsock 32).toNat] do
+    -- two bytes: the key, then the address index
     let key := u8 b q
-    let idx := (u8 b (q + 1)).toNat
+    let idx := (u16 b q >>> 8).toNat
     q := adv b q 2
     port := (port + varint b q) &&& 0xffff
     q := skipVarint b q
@@ -168,7 +171,7 @@ def parseContact (b : ByteArray) (p : Nat) : Contact := Id.run do
   q := skipVarint b q
   if next > 32 then
     q := bad
-  for _ in [0:next.toNat] do
+  for _ in [0:(min next 32).toNat] do
     q := adv b q 1
     let len := varint b q
     q := skipVarint b q
@@ -265,7 +268,7 @@ structure Info where
 def scan (b : ByteArray) (o : Nat) : Info :=
   let kind := (u32 b o).toNat
   let p := adv b o 4
-  if !(ok p) || kind >= 14 then ⟨kind, 0, 0, bad⟩
+  if p > b.size || kind >= 14 then ⟨kind, 0, 0, bad⟩
   else
     let stop := stopOf b kind p
     -- Vote, LowestSlot and EpochSlots put a one-byte index before the key,
@@ -275,6 +278,8 @@ def scan (b : ByteArray) (o : Nat) : Info :=
 
 /-- The newest slot a `SnapshotHashes` record (body at `p`) vouches for. -/
 def snapshotSlot (b : ByteArray) (p : Nat) : UInt64 := Id.run do
+  if p >= b.size then
+    return 0
   let mut best := u64 b (p + 32)
   let n := u64 b (p + 72)
   if n > 64 then
@@ -287,7 +292,7 @@ def snapshotSlot (b : ByteArray) (p : Nat) : UInt64 := Id.run do
 
 /-- The full snapshot a `SnapshotHashes` record (body at `p`) announces: its slot. Its hash is the 32 bytes at `p + 40`. -/
 def fullSnapshotSlot (b : ByteArray) (p : Nat) : UInt64 :=
-  if p + 72 <= b.size then u64 b (p + 32) else 0
+  if p < b.size && p + 72 <= b.size then u64 b (p + 32) else 0
 
 /-- Human-readable name for the client id in a node's version. -/
 def clientName (id : UInt64) : String :=

@@ -21,9 +21,7 @@ def ok (o : Nat) : Bool := o < bad
 
 /-- Advances `o` by `n` bytes if the buffer has them. -/
 def adv (b : ByteArray) (o n : Nat) : Nat :=
-  if o >= bad || n > b.size then bad
-  else if o + n <= b.size then o + n
-  else bad
+  if n <= b.size && o <= b.size - n then o + n else bad
 
 @[inline] def u8 (b : ByteArray) (o : Nat) : UInt64 :=
   if o < b.size then b[o]!.toUInt64 else 0
@@ -37,7 +35,7 @@ def adv (b : ByteArray) (o n : Nat) : Nat :=
 
 /-- Length in bytes of the LEB128 varint at `o`, or 0 if it is truncated or too long. -/
 def varintLen (b : ByteArray) (o : Nat) : Nat := Id.run do
-  if o >= bad then
+  if o >= b.size then
     return 0
   for i in [0:10] do
     if o + i >= b.size then
@@ -49,7 +47,7 @@ def varintLen (b : ByteArray) (o : Nat) : Nat := Id.run do
 /-- Value of the LEB128 varint at `o` (also Solana's "short vec" length prefix). -/
 def varint (b : ByteArray) (o : Nat) : UInt64 := Id.run do
   let mut v : UInt64 := 0
-  if o >= bad then
+  if o >= b.size then
     return 0
   for i in [0:10] do
     if o + i >= b.size then
@@ -66,8 +64,9 @@ def skipVarint (b : ByteArray) (o : Nat) : Nat :=
 
 /-- Skips `count` elements of `elemSize` bytes; `count` comes from the wire. -/
 def skipN (b : ByteArray) (o : Nat) (count : UInt64) (elemSize : Nat) : Nat :=
-  if o >= bad || count > b.size.toUInt64 then bad
-  else adv b o (count.toNat * elemSize)
+  -- the product is formed only once it is known to fit the buffer
+  if count > b.size.toUInt64 || (elemSize != 0 && count.toNat > b.size / elemSize) then bad
+  else adv b o (count * elemSize.toUInt64).toNat
 
 /-- Skips a bincode `Vec<T>` of fixed-size elements: u64 count, then the elements. -/
 def skipVec (b : ByteArray) (o : Nat) (elemSize : Nat) : Nat :=

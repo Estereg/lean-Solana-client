@@ -93,7 +93,7 @@ def parse (c : ByteArray) : Certs := Id.run do
       rewardSlot := slot
       let len := (Wire.varint c (o + head)).toNat
       let start := Wire.skipVarint c (o + head)
-      if !(Wire.ok start) || start + len > c.size then
+      if start > c.size || len > c.size - start then
         return bad
       rewardBits := rewardBits.push (c.extract start (start + len))
       o := start + len
@@ -103,7 +103,7 @@ def parse (c : ByteArray) : Certs := Id.run do
 
 /-- Does a bitmap name the validator of this rank? A bitmap is a kind byte (0: one bit each), the number of bits, and the bits. -/
 def named (bitmap : ByteArray) (rank : Nat) : Bool :=
-  bitmap.size >= 3 && bitmap[0]! == 0 && rank < (Wire.u16 bitmap 1).toNat && 3 + rank / 8 < bitmap.size
+  bitmap.size >= 3 && bitmap[0]! == 0 && rank < (Wire.u16 bitmap 1).toNat && rank / 8 < bitmap.size - 3
     && (bitmap[3 + rank / 8]! >>> (rank % 8).toUInt8) &&& 1 == 1
 
 def namedByAny (bitmaps : Array ByteArray) (rank : Nat) : Bool := Id.run do
@@ -114,7 +114,7 @@ def namedByAny (bitmaps : Array ByteArray) (rank : Nat) : Bool := Id.run do
 
 /-- Byte-wise order of two keys of the same length. -/
 def keyBefore (a b : ByteArray) : Bool := Id.run do
-  for i in [0:a.size] do
+  for i in [0:min a.size b.size] do
     if a[i]! != b[i]! then
       return a[i]! < b[i]!
   return false
@@ -187,18 +187,18 @@ up; otherwise 0. Their keys are added up too: the named ones, or everyone's less
 is fewer. -/
 def signedStake (s : Signers) (bitmap signature message : ByteArray) : UInt64 := Id.run do
   let bits := if bitmap.size >= 3 then (Wire.u16 bitmap 1).toNat else 0
-  let mut count := 0
+  let mut count : UInt64 := 0
   for rank in [0:bits] do
     if named bitmap rank then
       -- (a rank nobody has, or whose key is no point)
       if rank >= s.keys.size || s.keys[rank]!.isInfinity then
         return 0
       count := count + 1
-  let most := 2 * count > s.keys.size
+  let most := 2 * count > s.keys.size.toUInt64
   let mut key := Bls12381.Point.infinity
   let mut stake : UInt64 := 0
   for rank in [0:s.keys.size] do
-    if named bitmap rank then
+    if named bitmap rank && rank < s.stakes.size then
       stake := stake + s.stakes[rank]!
     if named bitmap rank != most then
       key := key.add s.keys[rank]!
@@ -216,7 +216,8 @@ def fifths (s : Signers) (bitmap signature message : ByteArray) : UInt64 :=
 the stake voted for the block, or three fifths voted for it and three fifths that its slot is final. -/
 def finalProven (c : Certs) (s : Signers) (version : UInt64) : Bool :=
   let block := vote 1 c.finalSlot c.finalBlock version
-  if c.finalBits.size == 1 then
+  if c.finalSignatures.size < c.finalBits.size then false
+  else if c.finalBits.size == 1 then
     fifths s c.finalBits[0]! c.finalSignatures[0]! block >= 4
   else
     c.finalBits.size == 2 && fifths s c.finalBits[0]! c.finalSignatures[0]! (vote 2 c.finalSlot ByteArray.empty version) >= 3
@@ -250,15 +251,18 @@ the credits, and in layout 1 votes of 12 bytes. Those are read as the validators
 account itself (`key`) collects the rewards' commission, the node all of the block fees, and there is no
 BLS key. -/
 def VoteState.read (d key : ByteArray) : VoteState := Id.run do
-  let layout := if d.size < 200 then 0 else Wire.u32 d 0
+  if d.size < 200 then
+    return notVoteState
+  let layout := Wire.u32 d 0
   if layout == 0 || layout > 3 then
     return notVoteState
-  let mut o := if layout < 3 then 69 else if d[144]! == 1 then 193 else 145
+  let withKey := if d[144]! == 1 then 193 else 145
+  let mut o := if layout < 3 then 69 else withKey
   let votesAt := o
   let count := Wire.u64 d o
   if count > 64 then
     return notVoteState
-  o := o + 8 + (if layout == 1 then 12 else 13) * count.toNat
+  o := o + 8 + (if layout == 1 then 12 * count.toNat else 13 * count.toNat)
   if o + 9 > d.size then
     return notVoteState
   let hasRoot := d[o]! == 1
@@ -325,8 +329,12 @@ def VoteState.fresh (key node voter withdrawer : ByteArray) (commission : UInt8)
 /-- Who may vote for an account is a list of (epoch, key), in order: a key holds from its epoch until
 the next entry's. This is the entry for `epoch`: its own, or the latest before it; empty if there is none. -/
 def voterAt (voters : ByteArray) (epoch : UInt64) : ByteArray := Id.run do
+  let count := (Wire.u64 voters 0).toNat
+  -- (an entry past the end would read as epoch 0 and no key)
+  if count > voters.size then
+    return ByteArray.empty
   let mut found := ByteArray.empty
-  for k in [0:(Wire.u64 voters 0).toNat] do
+  for k in [0:count] do
     if Wire.u64 voters (8 + 40 * k) <= epoch then
       found := voters.extract (8 + 40 * k) (48 + 40 * k)
   return found
@@ -336,7 +344,8 @@ def votersWith (voters : ByteArray) (low epoch : UInt64) (key : ByteArray) : Byt
   let mut out := ByteArray.emptyWithCapacity (voters.size + 40)
   let mut count : UInt64 := 0
   let mut entered := key.size != 32
-  for k in [0:(Wire.u64 voters 0).toNat] do
+  -- (an entry takes bytes: a list has no more of them than bytes)
+  for k in [0:min (Wire.u64 voters 0).toNat voters.size] do
     let e := Wire.u64 voters (8 + 40 * k)
     if !entered && e >= epoch then
       out := Wire.putU64 out epoch ++ key
@@ -387,7 +396,8 @@ def possessed (account key proof : ByteArray) : Bool :=
 /-- The slot of the newest vote, or 0. -/
 def VoteState.lastVoted (s : VoteState) : UInt64 :=
   let count := (Wire.u64 s.votes 0).toNat
-  if count == 0 then 0 else Wire.u64 s.votes (8 + 13 * (count - 1) + 1)
+  -- (past the end there is no vote: it reads as 0)
+  if count == 0 || count > s.votes.size then 0 else Wire.u64 s.votes (8 + 13 * (count - 1) + 1)
 
 /-- A certificate says the validator voted on `slot`, at about `nanos`: its votes become that one vote, and its timestamp moves if this is later. -/
 def VoteState.voted (s : VoteState) (slot nanos : UInt64) : VoteState :=

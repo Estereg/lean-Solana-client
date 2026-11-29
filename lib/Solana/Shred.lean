@@ -131,11 +131,11 @@ def path (nodes : Array ByteArray) (index count : Nat) : ByteArray := Id.run do
   let mut out := ByteArray.emptyWithCapacity 160
   let mut i := index
   let mut size := count
-  let mut offset := 0
-  while size > 1 do
+  let mut left := nodes.size -- the nodes from this level on
+  while size > 1 && size <= left do
     let sibling := if (i ^^^ 1) < size then i ^^^ 1 else size - 1
-    out := out ++ nodes[offset + sibling]!.extract 0 20
-    offset := offset + size
+    out := out ++ nodes[nodes.size - left + sibling]!.extract 0 20
+    left := left - size
     size := (size + 1) / 2
     i := i / 2
   return out

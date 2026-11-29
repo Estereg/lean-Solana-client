@@ -103,12 +103,12 @@ def find (accounts : Array Sbpf.Account) (key : ByteArray) : Nat := Sbpf.findAcc
 def Bank.set (bank : Bank) (account : Sbpf.Account) : Bank := Id.run do
   let at_ := find bank.accounts account.key
   if account.lamports == 0 then
-    if at_ == Sbpf.notFound then
+    if at_ >= bank.accounts.size then
       return bank
     -- remove: move the last account into its place
     let last := bank.accounts[bank.accounts.size - 1]!
     return { bank with accounts := (bank.accounts.set! at_ last).pop }
-  if at_ == Sbpf.notFound then
+  if at_ >= bank.accounts.size then
     return { bank with accounts := bank.accounts.push account }
   return { bank with accounts := bank.accounts.set! at_ account }
 
@@ -128,7 +128,7 @@ def Bank.withPrograms (bank : Bank) (keys : Array ByteArray) (all : Bool) : Bank
   let mut out := bank
   for key in keys do
     let at_ := find out.accounts key
-    if at_ != Sbpf.notFound then
+    if at_ < out.accounts.size then
       let account := out.accounts[at_]!
       if (account.owner == loaderV2 || account.owner == loaderV1) && account.executable && (all || !(hasProgram out key)) then
         -- the older loaders: the account's data is the program (and the first loader's programs take their input packed)
@@ -138,7 +138,7 @@ def Bank.withPrograms (bank : Bank) (keys : Array ByteArray) (all : Bool) : Bank
           && (!(hasProgram out key) || (all && find out.accounts (account.data.extract 4 36) != Sbpf.notFound)) then
         -- (a registered program is read again only if its code is at hand: whatever changed it had to name it)
         let holder := find out.accounts (account.data.extract 4 36)
-        let code := if holder == Sbpf.notFound then ByteArray.empty else out.accounts[holder]!.data
+        let code := if holder < out.accounts.size then out.accounts[holder]!.data else ByteArray.empty
         let program := if code.size > 45 && Wire.u32 code 0 == 3 then Sbpf.parse (code.extract 45 code.size)
           else Sbpf.Program.failed ByteArray.empty "the program was closed"
         if program.error != "" then
@@ -181,7 +181,7 @@ or, for an address nothing was ever sent to, an empty account owned by the
 system program. -/
 def Bank.get (bank : Bank) (key : ByteArray) : Sbpf.Account :=
   let at_ := find bank.accounts key
-  if at_ != Sbpf.notFound then bank.accounts[at_]!
+  if at_ < bank.accounts.size then bank.accounts[at_]!
   else if key == Sbpf.systemProgram then builtin "system_program" key
   else if key == Sbpf.computeBudgetProgram then builtin "compute_budget_program" key
   else if key == Sbpf.loaderId then builtin "solana_bpf_loader_upgradeable_program" key
@@ -203,6 +203,10 @@ def reserved (key : ByteArray) : Bool :=
   || key == configProgram || key == loaderV2 || key == loaderV1 || key == loaderV4 || key == Sbpf.zkProofProgram
   || key == zkTokenProgram || key == featureProgram || key == stakeConfig || key == rewardsSysvar
 
+/-- Key `k` of a transaction; empty past the end (where a transaction's indexes are checked before
+they are used). -/
+def keyAt (keys : Array ByteArray) (k : Nat) : ByteArray := if k < keys.size then keys[k]! else ByteArray.empty
+
 /-- The `Instructions` sysvar: the transaction's own instructions, so a
 program can check what else is in the transaction it is part of. Offsets of
 the instructions, then each one (accounts with their rights, program, data),
@@ -217,9 +221,9 @@ def instructionsData (keys : Array ByteArray) (signers : Nat) (writable : Array 
     b := Wire.putU16 b ix.accounts.size.toUInt64
     for index in ix.accounts do
       let k := index.toNat
-      b := b.push ((if k < signers then 1 else 0) ||| (if writable[k]! then 2 else 0))
-      b := b ++ keys[k]!
-    b := b ++ keys[ix.program]!
+      b := b.push ((if k < signers then 1 else 0) ||| (if k < writable.size && writable[k]! then 2 else 0))
+      b := b ++ keyAt keys k
+    b := b ++ keyAt keys ix.program
     b := Wire.putU16 b ix.data.size.toUInt64
     b := b ++ ix.data
   return Wire.putU16 b 0
@@ -438,8 +442,10 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
       let deactivated := Wire.u64 table.data 4
       if deactivated != 0xFFFFFFFFFFFFFFFF && deactivated != bank.machine.clock.slot then
         let recent := bank.machine.sysvars.slotHashes
-        let mut found := false
-        for k in [0:(Wire.u64 recent 0).toNat] do
+        let count := (Wire.u64 recent 0).toNat
+        -- (an entry past the end reads as slot 0)
+        let mut found := count > recent.size && deactivated == 0
+        for k in [0:min count recent.size] do
           if Wire.u64 recent (8 + 40 * k) == deactivated then
             found := true
         if !found then
@@ -463,34 +469,33 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
   for key in keys do
     if key == Sbpf.loaderId then
       loaderPresent := true
+  -- an account is writable only if the message says so and the runtime allows it
   for ix in msg.instructions do
     if ix.program >= keys.size || ix.program == 0 then
       return refuse bank "SanitizeFailure"
     for index in ix.accounts do
       if index.toNat >= keys.size then
         return refuse bank "SanitizeFailure"
-  -- an account is writable only if the message says so and the runtime allows it
+    if !loaderPresent then
+      writable := writable.set! ix.program false
   for i in [0:keys.size] do
     if reserved keys[i]! then
       writable := writable.set! i false
-  if !loaderPresent then
-    for ix in msg.instructions do
-      writable := writable.set! ix.program false
   -- The blockhash must be the latest one, or the value held by a nonce account that the first instruction
   -- advances (so that the transaction, signed whenever, works once and only once).
   let mut nonceAt := Sbpf.notFound
   if bank.blockhash.size == 32 && msg.blockhash != bank.blockhash then
     if msg.instructions.size != 0 then
       let first := msg.instructions[0]!
-      if keys[first.program]! == Sbpf.systemProgram && first.data.size >= 4 && Wire.u32 first.data 0 == 4
+      if keyAt keys first.program == Sbpf.systemProgram && first.data.size >= 4 && Wire.u32 first.data 0 == 4
           && first.accounts.size != 0 then
         let at_ := first.accounts[0]!.toNat
-        let account := bank.get keys[at_]!
+        let account := bank.get (keyAt keys at_)
         let mut authorized := false
         for index in first.accounts do
           if index.toNat < msg.signers && keys[index.toNat]! == account.data.extract 8 40 then
             authorized := true
-        if writable[at_]! && account.owner == Sbpf.systemProgram && Sbpf.nonceKind account.data == 2
+        if at_ < writable.size && writable[at_]! && account.owner == Sbpf.systemProgram && Sbpf.nonceKind account.data == 2
             && account.data.extract 40 72 == msg.blockhash && authorized
             && msg.blockhash != Sbpf.durableNonce bank.blockhash then
           nonceAt := at_
@@ -510,7 +515,7 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
   let mut signatures := msg.signers.toUInt64
   for i in [0:msg.instructions.size] do
     let ix := msg.instructions[i]!
-    let program := keys[ix.program]!
+    let program := keyAt keys ix.program
     if program == Sbpf.computeBudgetProgram then
       let tag := Wire.u8 ix.data 0
       let invalid := s!"InstructionError({i}, InvalidInstructionData)"
@@ -568,7 +573,7 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
   if !limitSet then
     -- by default: 200,000 units per instruction, 3,000 for those of built-in programs
     for ix in msg.instructions do
-      limit := limit + (if isBuiltin keys[ix.program]! then 3000 else 200000)
+      limit := limit + (if isBuiltin (keyAt keys ix.program) then 3000 else 200000)
   if limit > 1400000 then
     limit := 1400000
 
@@ -617,7 +622,7 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
             let mut size := (bank.get holder).data.size
             if find bank.accounts holder == Sbpf.notFound then
               let known := bank.machine.find key
-              if known != Sbpf.notFound then
+              if known < bank.machine.programs.size then
                 size := bank.machine.programs[known]!.holderSize
             if size != 0 then
               loaded := loaded + 64 + size.toUInt64
@@ -625,7 +630,7 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
         loadError := "MaxLoadedAccountsDataSizeExceeded"
   -- and every program named must exist
   for ix in msg.instructions do
-    let program := keys[ix.program]!
+    let program := keyAt keys ix.program
     if loadError == "" && !(program == Sbpf.systemProgram || program == Sbpf.computeBudgetProgram || program == ed25519Program
         || program == secp256k1Program || program == secp256r1Program || program == Sbpf.loaderId || program == loaderV1 || program == loaderV2
         || program == voteProgram || program == Sbpf.zkProofProgram || hasProgram bank program) then
@@ -651,11 +656,12 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
   for i in [0:msg.instructions.size] do
     if error == "" then
       let ix := msg.instructions[i]!
-      let program := keys[ix.program]!
+      let program := keyAt keys ix.program
       let mut metas : Array Sbpf.Meta := Array.emptyWithCapacity ix.accounts.size
       for index in ix.accounts do
-        metas := metas.push ⟨index.toNat, index.toNat < msg.signers, writable[index.toNat]!⟩
-      if sysvarAt != Sbpf.notFound then
+        let k := index.toNat
+        metas := metas.push ⟨k, k < msg.signers, k < writable.size && writable[k]!⟩
+      if sysvarAt < st.accounts.size then
         -- tell the Instructions sysvar which instruction is running
         let account := st.accounts[sysvarAt]!
         let data := Sbpf.storeAt account.data (account.data.size - 2) 2 i.toUInt64
@@ -682,7 +688,8 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
 
   -- 5. nobody may be left with too little to be exempt from rent (the incinerator may: it keeps nothing)
   if error == "" then
-    for i in [0:keys.size] do
+    -- (the accounts as the instructions left them: one for each key)
+    for i in [0:min keys.size st.accounts.size] do
       if error == "" && writable[i]! && keys[i]! != incinerator then
         let was := bank.get keys[i]!
         let now := st.accounts[i]!
@@ -692,12 +699,12 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
   -- 6. keep everything, or only the fee (and the advance of the nonce, if one was used)
   let mut after := charged
   if error != "" && nonceAt != Sbpf.notFound then
-    let account := charged.get keys[nonceAt]!
+    let account := charged.get (keyAt keys nonceAt)
     let state := Sbpf.nonceState (account.data.extract 8 40) (Sbpf.durableNonce bank.blockhash) bank.lamportsPerSignature
     after := after.set { account with data := state.copySlice 0 account.data 0 80 }
   let mut loaderTouched := false
   if error == "" then
-    for i in [0:keys.size] do
+    for i in [0:min keys.size st.accounts.size] do
       if writable[i]! && (st.accounts[i]!.lamports != before[i]!.lamports || st.accounts[i]!.data != before[i]!.data
           || st.accounts[i]!.owner != before[i]!.owner) then
         after := after.set st.accounts[i]!
@@ -710,7 +717,7 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
   -- into machine code (`Sbpf.Program.used`)
   for frame in st.trace do
     let which := after.machine.find frame.program
-    if which != Sbpf.notFound then
+    if which < after.machine.programs.size then
       let p := after.machine.programs[which]!
       if p.native == 0 && p.uses != Sbpf.settled then
         let m := after.machine

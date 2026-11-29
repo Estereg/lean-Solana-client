@@ -45,7 +45,7 @@ def noRent : UInt64 := 0xFFFFFFFFFFFFFFFF
 
 /-- Which of `shards` shards an address belongs to. (The index uses the address's first eight bytes; this uses the next two.) -/
 def shardOf (b : ByteArray) (o shards : Nat) : Nat :=
-  (b[o + 8]!.toNat + 256 * b[o + 9]!.toNat) % shards
+  (Wire.u16 b (o + 8)).toNat % shards
 
 /-- Appends `b[o, o + len)` to `out` with its runs of zeros written as
 counts. Account data is mostly zeros (a token account is 165 bytes, more
@@ -54,6 +54,8 @@ than half of them zero), so this is most of what makes the store fit a disk.
 The coding: a byte below 128 says that many bytes plus one follow as they
 are; a byte of 128 or more says that many minus 127 zeros stand here. -/
 def packZeros (b : ByteArray) (o len : Nat) (out0 : ByteArray) : ByteArray := Id.run do
+  if len > b.size || o > b.size - len then
+    return out0
   let stop := o + len
   let mut out := out0
   let mut i := o
@@ -61,9 +63,9 @@ def packZeros (b : ByteArray) (o len : Nat) (out0 : ByteArray) : ByteArray := Id
   let mut kept := o
   while i < stop do
     if b[i]! != 0 then
-      i := i + Fast.plainRun b i stop
+      i := i + min (Fast.plainRun b i stop) (stop - i)
     else
-      let j := i + Fast.zeroRun b i stop
+      let j := i + min (Fast.zeroRun b i stop) (stop - i)
       -- a run of one or two zeros costs less left among its neighbours
       if j - i >= 3 then
         while kept < i do
@@ -97,6 +99,8 @@ def unpackZeros (b : ByteArray) (o len size : Nat) : ByteArray := Id.run do
   let mut out := ByteArray.emptyWithCapacity (size + 8)
   let mut i := o
   while i < stop do
+    if i >= b.size then
+      return ByteArray.empty
     let c := b[i]!.toNat
     if c < 128 then
       if i + 2 + c > stop || out.size + c + 1 > size then
@@ -114,7 +118,10 @@ def unpackZeros (b : ByteArray) (o len size : Nat) : ByteArray := Id.run do
 `data` in `b`. -/
 def recordFrom (keys : ByteArray) (pubkey owner : Nat) (lamports rentEpoch slot : UInt64) (executable : Bool)
     (b : ByteArray) (data dataLen : Nat) : ByteArray := Id.run do
-  let mut r := ByteArray.emptyWithCapacity (headerSize + 16 + dataLen + dataLen / 64)
+  if dataLen > b.size then
+    return ByteArray.empty
+  -- (room for the counts too: a sixty-fourth more)
+  let mut r := ByteArray.emptyWithCapacity ((headerSize + 16 + dataLen) * 65 / 64)
   r := keys.copySlice pubkey r 0 32
   r := keys.copySlice owner r 32 32
   r := Wire.putU64 (Wire.putU64 r lamports) slot
@@ -131,6 +138,9 @@ def recordFrom (keys : ByteArray) (pubkey owner : Nat) (lamports rentEpoch slot 
     r := b.copySlice data r body dataLen
     flags := flags - 4
   let stored := r.size - body
+  -- (the header's 88 bytes are there if the keys were)
+  if r.size < 88 then
+    return r
   r := r.set! 80 dataLen.toUInt8
   r := r.set! 81 (dataLen >>> 8).toUInt8
   r := r.set! 82 (dataLen >>> 16).toUInt8
@@ -210,7 +220,7 @@ def flush (s : Shard) (pending : ByteArray) : IO Shard := do
 def bytesAt (s : Shard) (pending : ByteArray) (loc : UInt64) (len : Nat) : IO ByteArray := do
   if loc >= s.flushed then
     let o := (loc - s.flushed).toNat
-    return pending.extract o (o + len)
+    return if o < pending.size then pending.extract o (o + len) else ByteArray.empty
   Sys.readAt s.fd loc len
 
 /-- The whole record at `loc`; empty if the log cannot be read. -/
@@ -249,15 +259,18 @@ def locate (s : Shard) (pending : ByteArray) (b : ByteArray) (o : Nat) : IO (UIn
     i := (i + 1) &&& mask
   return (0, none_)
 
-/-- Doubles the table. -/
+/-- Doubles the table (one of 2^48 entries would not fit in memory). -/
 def grow (s : Shard) : IO Shard := do
+  if s.bits >= 48 then
+    return { s with failed := true }
   let bits := s.bits + 1
   let table ← Sys.mapMemory (16 <<< bits.toUInt64)
   if table == 0 then
     return { s with failed := true }
   let mask := ((1 : UInt64) <<< bits.toUInt64) - 1
-  for i in [0:1 <<< s.bits] do
-    let entry := s.table + 16 * i.toUInt64
+  let old := (16 : UInt64) <<< s.bits.toUInt64
+  let mut entry := s.table
+  while entry < s.table + old do
     let k ← Mem.load64 entry
     if k != 0 then
       let mut j := home s.seed k bits
@@ -267,7 +280,8 @@ def grow (s : Shard) : IO Shard := do
         taken ← Mem.load64 (table + 16 * j)
       Mem.store64 (table + 16 * j) k
       Mem.store64 (table + 16 * j + 8) (← Mem.load64 (entry + 8))
-  Sys.unmap s.table (16 <<< s.bits.toUInt64)
+    entry := entry + 16
+  Sys.unmap s.table old
   return { s with table := table, bits := bits }
 
 /-- Points an index entry at the record at `loc` of the log. `entry` must
@@ -279,9 +293,11 @@ def point (s : Shard) (entry : UInt64) (fresh : Bool) (key loc : UInt64) : IO Sh
   if !fresh then
     return s
   Mem.store64 entry key
-  let next := { s with used := s.used + 1 }
+  -- (counted in 64 bits: there is not memory for a table that full)
+  let used := s.used.toUInt64 + 1
+  let next := { s with used := used.toNat }
   -- keep the table at most five eighths full
-  if next.used * 8 > (5 <<< next.bits) then
+  if used * 8 > (5 : UInt64) <<< s.bits.toUInt64 then
     return ← next.grow
   return next
 
@@ -324,7 +340,7 @@ def openRead (dir : String) (id : Nat) (seed : UInt64) : IO Shard := do
   let table ← Sys.mapFile ifd size
   Sys.close ifd
   let mut bits := 0
-  while (16 : UInt64) <<< bits.toUInt64 < size do
+  while bits < 60 && (16 : UInt64) <<< bits.toUInt64 < size do
     bits := bits + 1
   let length ← Sys.fileSize fd
   return ⟨table, bits, 0, seed, fd, length, table == 0 || (16 : UInt64) <<< bits.toUInt64 != size⟩

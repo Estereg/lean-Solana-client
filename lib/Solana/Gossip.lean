@@ -99,9 +99,12 @@ def zeroBloom : ByteArray := Id.run do
 /-- Marks the 32-byte hash at `hashes[off ..]` in the filter `bits`. -/
 def bloomAdd (bits : ByteArray) (keys : Array UInt64) (hashes : ByteArray) (off : Nat) : ByteArray := Id.run do
   let mut out := bits
+  if hashes.size < 32 || off > hashes.size - 32 then
+    return out
   for k in keys do
     let pos := (fnv hashes off 32 k % bloomBits.toUInt64).toNat
-    out := out.set! (pos / 8) (out[pos / 8]! ||| ((1 : UInt8) <<< (pos % 8).toUInt8))
+    if pos / 8 < out.size then
+      out := out.set! (pos / 8) (out[pos / 8]! ||| ((1 : UInt8) <<< (pos % 8).toUInt8))
   return out
 
 def popcount (bits : ByteArray) : UInt64 := Id.run do

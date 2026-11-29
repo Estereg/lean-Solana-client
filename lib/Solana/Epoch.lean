@@ -33,11 +33,12 @@ def delegation (data : ByteArray) : Delegation :=
 -- The stake history (the sysvar's data) is a count, then for each epoch, newest first: the epoch, and the
 -- cluster's effective, activating and deactivating stake in it.
 
-/-- Where the history's entry for `epoch` is, or 0. -/
-def past (history : ByteArray) (epoch : UInt64) : Nat :=
+/-- Where the history's entry for `epoch` is, or 0. (An entry the history does not hold reads as zeros:
+any place past its end stands for it.) -/
+def past (history : ByteArray) (epoch : UInt64) : UInt64 :=
   let latest := Wire.u64 history 8
   if Wire.u64 history 0 == 0 || epoch > latest || latest - epoch >= Wire.u64 history 0 then 0
-  else 8 + 32 * (latest - epoch).toNat
+  else 8 + 32 * min (latest - epoch) history.size.toUInt64
 
 /-- The history with one more epoch at its front (it keeps 512). -/
 def historyWith (history : ByteArray) (epoch effective activating deactivating : UInt64) : ByteArray := Id.run do
@@ -73,9 +74,9 @@ def status (d : Delegation) (epoch : UInt64) (history : ByteArray) : UInt64 × U
     let mut before := d.activation
     effective := 0
     for _ in [0:513] do
-      if at_ == 0 || Wire.u64 history (at_ + 16) == 0 then
+      if at_ == 0 || Wire.u64 history (at_ + 16).toNat == 0 then
         break
-      let newly := allowance (d.stake - effective) (Wire.u64 history (at_ + 16)) (Wire.u64 history (at_ + 8))
+      let newly := allowance (d.stake - effective) (Wire.u64 history (at_ + 16).toNat) (Wire.u64 history (at_ + 8).toNat)
       effective := effective + (if newly == 0 then 1 else newly)
       if effective >= d.stake then
         effective := d.stake
@@ -95,9 +96,9 @@ def status (d : Delegation) (epoch : UInt64) (history : ByteArray) : UInt64 × U
     return (0, 0, 0)
   let mut before := d.deactivation
   for _ in [0:513] do
-    if at_ == 0 || Wire.u64 history (at_ + 24) == 0 then
+    if at_ == 0 || Wire.u64 history (at_ + 24).toNat == 0 then
       break
-    let newly := allowance effective (Wire.u64 history (at_ + 24)) (Wire.u64 history (at_ + 8))
+    let newly := allowance effective (Wire.u64 history (at_ + 24).toNat) (Wire.u64 history (at_ + 8).toNat)
     effective := if newly >= effective then 0 else effective - (if newly == 0 then 1 else newly)
     before := before + 1
     if effective == 0 || before >= epoch then
@@ -163,12 +164,18 @@ def distinct (keys : ByteArray) : ByteArray := Id.run do
   let mut table : Array UInt64 := Array.replicate size 0
   let mut out := ByteArray.emptyWithCapacity keys.size
   for k in [0:keys.size / 32] do
-    let mut at_ := (Wire.u64 keys (32 * k + 8)).toNat % size
-    while table[at_]! != 0 && !(Wire.eqAt keys (32 * (table[at_]!.toNat - 1)) keys (32 * k) 32) do
-      at_ := if at_ + 1 == size then 0 else at_ + 1
-    if table[at_]! == 0 then
-      table := table.set! at_ (k + 1).toUInt64
-      out := keys.copySlice (32 * k) out out.size 32
+    -- (the table is a power of two in size and never more than half full)
+    let mut at_ := (Wire.u64 keys (32 * k + 8)).toNat
+    for _ in [0:size] do
+      at_ := at_ &&& (size - 1)
+      let seen := table[at_]!
+      if seen == 0 then
+        table := table.set! at_ (k + 1).toUInt64
+        out := keys.copySlice (32 * k) out out.size 32
+        break
+      if Wire.eqAt keys (32 * (seen - 1)).toNat keys (32 * k) 32 then
+        break
+      at_ := at_ + 1
   return out
 
 /-- Which of `partitions` blocks pays the reward of the stake account `key`: the blocks are numbered from

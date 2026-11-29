@@ -38,7 +38,7 @@ def parseBatch (b : ByteArray) : Option (Array Entry) := Id.run do
   let mut out : Array Entry := Array.emptyWithCapacity n.toNat
   let mut o := 8
   for _ in [0:n.toNat] do
-    if o + 48 > b.size then
+    if b.size < 48 || o > b.size - 48 then
       return none
     let count := Wire.u64 b (o + 40)
     if count > b.size.toUInt64 then
@@ -71,8 +71,6 @@ def iterate (h : ByteArray) (n : UInt64) : ByteArray := Id.run do
 nodes `sha256(1 ‖ left ‖ right)`, and a level with an odd number of nodes
 pairs its last node with itself. -/
 def signatureRoot (signatures : Array ByteArray) : ByteArray := Id.run do
-  if signatures.size == 0 then
-    return ByteArray.empty
   let mut level : Array ByteArray := Array.emptyWithCapacity signatures.size
   for s in signatures do
     level := level.push (Sha256.hash ((ByteArray.empty.push 0) ++ s))
@@ -83,7 +81,7 @@ def signatureRoot (signatures : Array ByteArray) : ByteArray := Id.run do
       let right := if 2 * i + 1 < level.size then level[2 * i + 1]! else left
       next := next.push (Sha256.hash ((ByteArray.empty.push 1) ++ left ++ right))
     level := next
-  return level[0]!
+  return if level.size == 0 then ByteArray.empty else level[0]!
 
 /-- The hash an entry must have, given the hash before it and what its
 transactions mix in (the root of their signatures; empty for an entry with none). -/
