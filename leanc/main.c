@@ -19,7 +19,7 @@ static const char *dir_of(const char *path) {
   return slash ? intern_n(path, (int)(slash - path)) : intern(".");
 }
 
-static void load_file(const char *path);
+static void load_source(const char *path, const char *src, u64 len);
 
 static void load_module(const char *name, const char *from) {
   for (Loaded *l = loaded; l; l = l->next)
@@ -37,17 +37,14 @@ static void load_module(const char *name, const char *from) {
     u64 len;
     char *src = plat_read_file(path, &len);
     if (src) {
-      load_file(path);
+      load_source(path, src, len);
       return;
     }
   }
   fatal("%s: cannot find module '%s' (searched %d include directories; add one with -I)", from, name, ninclude);
 }
 
-static void load_file(const char *path) {
-  u64 len;
-  char *src = plat_read_file(path, &len);
-  if (!src) fatal("cannot read '%s'", path);
+static void load_source(const char *path, const char *src, u64 len) {
   Module m = parse_module(intern(path), src, len);
   for (int i = 0; i < m.nimports; i++) load_module(m.imports[i], path);
   elab_add_module(&m);
@@ -96,7 +93,10 @@ static int real_main(int argc, char **argv) {
   include_dirs[ninclude++] = dir_of(input);
 
   load_module(intern("Rt"), "leanc");
-  load_file(input);
+  u64 input_len;
+  char *input_src = plat_read_file(input, &input_len);
+  if (!input_src) fatal("cannot read '%s'", input);
+  load_source(input, input_src, input_len);
 
   static const char *needed[] = {"Rt.alloc", "Rt.free", "Rt.panic", "Rt.panicMsg", "Rt.arrUnique", "Rt.baUnique",
                                  "Rt.objUnique", "Rt.arrNew", "Rt.arrPush", "Rt.baPush", "Rt.arrReplicate", NULL};
