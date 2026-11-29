@@ -54,32 +54,36 @@ than half of them zero), so this is most of what makes the store fit a disk.
 The coding: a byte below 128 says that many bytes plus one follow as they
 are; a byte of 128 or more says that many minus 127 zeros stand here. -/
 def packZeros (b : ByteArray) (o len : Nat) (out0 : ByteArray) : ByteArray := Id.run do
-  if len > b.size || o > b.size - len then
+  if outside : len > b.size ∨ o > b.size - len then
     return out0
+  else
   let stop := o + len
   let mut out := out0
   let mut i := o
   -- bytes from `kept` to `i` are waiting to be written as they are
   let mut kept := o
-  while i < stop do
-    if b[i]! != 0 then
-      i := i + min (Fast.plainRun b i stop) (stop - i)
+  repeat
+    if h : i < stop then
+      if b[i] != 0 then
+        i := i + min (Fast.plainRun b i stop) (stop - i)
+      else
+        let j := i + min (Fast.zeroRun b i stop) (stop - i)
+        -- a run of one or two zeros costs less left among its neighbours
+        if j - i >= 3 then
+          while kept < i do
+            let n := if i - kept > 128 then 128 else i - kept
+            out := out.push (n - 1).toUInt8
+            out := b.copySlice kept out out.size n
+            kept := kept + n
+          let mut zeros := j - i
+          while zeros > 0 do
+            let n := if zeros > 128 then 128 else zeros
+            out := out.push (127 + n).toUInt8
+            zeros := zeros - n
+          kept := j
+        i := j
     else
-      let j := i + min (Fast.zeroRun b i stop) (stop - i)
-      -- a run of one or two zeros costs less left among its neighbours
-      if j - i >= 3 then
-        while kept < i do
-          let n := if i - kept > 128 then 128 else i - kept
-          out := out.push (n - 1).toUInt8
-          out := b.copySlice kept out out.size n
-          kept := kept + n
-        let mut zeros := j - i
-        while zeros > 0 do
-          let n := if zeros > 128 then 128 else zeros
-          out := out.push (127 + n).toUInt8
-          zeros := zeros - n
-        kept := j
-      i := j
+      break
   while kept < stop do
     let n := if stop - kept > 128 then 128 else stop - kept
     out := out.push (n - 1).toUInt8
@@ -99,9 +103,10 @@ def unpackZeros (b : ByteArray) (o len size : Nat) : ByteArray := Id.run do
   let mut out := ByteArray.emptyWithCapacity (size + 8)
   let mut i := o
   while i < stop do
-    if i >= b.size then
+    if h : i ≥ b.size then
       return ByteArray.empty
-    let c := b[i]!.toNat
+    else
+    let c := b[i].toNat
     if c < 128 then
       if i + 2 + c > stop || out.size + c + 1 > size then
         return ByteArray.empty
@@ -141,15 +146,9 @@ def recordFrom (keys : ByteArray) (pubkey owner : Nat) (lamports rentEpoch slot 
   -- (the header's 88 bytes are there if the keys were)
   if r.size < 88 then
     return r
-  r := r.set! 80 dataLen.toUInt8
-  r := r.set! 81 (dataLen >>> 8).toUInt8
-  r := r.set! 82 (dataLen >>> 16).toUInt8
-  r := r.set! 83 flags.toUInt8
-  r := r.set! 84 stored.toUInt8
-  r := r.set! 85 (stored >>> 8).toUInt8
-  r := r.set! 86 (stored >>> 16).toUInt8
-  r := r.set! 87 (stored >>> 24).toUInt8
-  return r
+  -- the data's length (24 bits) and the flags, then the length as stored
+  let word := (stored.toUInt64 <<< 32) ||| (flags.toUInt8.toUInt64 <<< 24) ||| (dataLen.toUInt64 &&& 0xFFFFFF)
+  return (Wire.putU64 (ByteArray.emptyWithCapacity 8) word).copySlice 0 r 80 8
 
 /-- The same for an account lying in one buffer: `pubkey`, `owner` and `data` are offsets into `b`. -/
 def record (b : ByteArray) (pubkey owner : Nat) (lamports rentEpoch slot : UInt64) (executable : Bool) (data dataLen : Nat) : ByteArray :=

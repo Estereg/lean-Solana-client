@@ -24,7 +24,7 @@ def adv (b : ByteArray) (o n : Nat) : Nat :=
   if n <= b.size && o <= b.size - n then o + n else bad
 
 @[inline] def u8 (b : ByteArray) (o : Nat) : UInt64 :=
-  if o < b.size then b[o]!.toUInt64 else 0
+  if h : o < b.size then b[o].toUInt64 else 0
 
 -- Little-endian numbers; bytes past the end read as zero. (`Fast`: one instruction each when compiled.)
 @[inline] def u16 (b : ByteArray) (o : Nat) : UInt64 := Fast.le16 b o
@@ -38,10 +38,11 @@ def varintLen (b : ByteArray) (o : Nat) : Nat := Id.run do
   if o >= b.size then
     return 0
   for i in [0:10] do
-    if o + i >= b.size then
+    if h : o + i < b.size then
+      if b[o + i] &&& 0x80 == 0 then
+        return i + 1
+    else
       return 0
-    if b[o + i]! &&& 0x80 == 0 then
-      return i + 1
   return 0
 
 /-- Value of the LEB128 varint at `o` (also Solana's "short vec" length prefix). -/
@@ -50,11 +51,12 @@ def varint (b : ByteArray) (o : Nat) : UInt64 := Id.run do
   if o >= b.size then
     return 0
   for i in [0:10] do
-    if o + i >= b.size then
-      return v
-    let x := b[o + i]!
-    v := v ||| ((x &&& 0x7f).toUInt64 <<< (7 * i).toUInt64)
-    if x &&& 0x80 == 0 then
+    if h : o + i < b.size then
+      let x := b[o + i]
+      v := v ||| ((x &&& 0x7f).toUInt64 <<< (7 * i).toUInt64)
+      if x &&& 0x80 == 0 then
+        return v
+    else
       return v
   return v
 
@@ -75,6 +77,10 @@ def skipVec (b : ByteArray) (o : Nat) (elemSize : Nat) : Nat :=
 /-- Skips a "short vec" of fixed-size elements: varint count, then the elements. -/
 def skipShortVec (b : ByteArray) (o : Nat) (elemSize : Nat) : Nat :=
   skipN b (skipVarint b o) (varint b o) elemSize
+
+/-- A slot of a table whose size is a power of two, found by masking with the size less one. -/
+theorem masked {i j n : Nat} (h : j < n) : i &&& (n - 1) < n :=
+  Nat.lt_of_le_of_lt Nat.and_le_right (by omega)
 
 -- ------------------------------------------------------------------ writers
 

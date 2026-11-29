@@ -56,7 +56,7 @@ def stored (b : ByteArray) (o limit : Nat) : Stored := Id.run do
     return ⟨false, 0, 0, 0, dataLen, 0, 0, false, 0⟩
   -- the next record starts at a multiple of eight bytes from this one
   let span := headerSize + dataLen + 7
-  return ⟨true, o + 16, o + 64, o + headerSize, dataLen, Wire.u64 b (o + 48), Wire.u64 b (o + 56), b[o + 96]! != 0,
+  return ⟨true, o + 16, o + 64, o + headerSize, dataLen, Wire.u64 b (o + 48), Wire.u64 b (o + 56), Wire.u8 b (o + 96) != 0,
     o + span - span % 8⟩
 
 /-- The slot in the name of an account file, `accounts/<slot>.<id>`; `none` for any other name. -/
@@ -66,13 +66,13 @@ def fileSlot (name : String) : Option UInt64 := Id.run do
     return none
   let mut slot : UInt64 := 0
   let mut o := 9
-  while o < b.size && b[o]! >= 48 && b[o]! <= 57 do
-    slot := slot * 10 + (b[o]! - 48).toUInt64
+  while o < b.size && Wire.u8 b o >= 48 && Wire.u8 b o <= 57 do
+    slot := slot * 10 + (Wire.u8 b o - 48)
     o := o + 1
-  if o == 9 || o >= b.size - 1 || b[o]! != 46 then
+  if o == 9 || o >= b.size - 1 || Wire.u8 b o != 46 then
     return none
-  for i in [o + 1:b.size] do
-    if b[i]! < 48 || b[i]! > 57 then
+  for h : i in [o + 1:b.size] do
+    if b[i] < 48 || b[i] > 57 then
       return none
   return some slot
 
@@ -170,7 +170,7 @@ def voteAccounts (b : ByteArray) (start : Nat) (keep : Bool) : Nat × Array Vote
     -- a vote account's data begins with a version number and the validator's identity
     if keep && stake != 0 && dataLen >= 36 then
       -- (in the current layout of a vote account, an optional BLS key follows four addresses and three numbers)
-      let bls := if Wire.u32 b data == 3 && dataLen >= 193 && b[data + 144]! == 1 then b.extract (data + 145) (data + 193) else ByteArray.empty
+      let bls := if Wire.u32 b data == 3 && dataLen >= 193 && Wire.u8 b (data + 144) == 1 then b.extract (data + 145) (data + 193) else ByteArray.empty
       let collector := if Wire.u32 b data == 3 && dataLen >= 132 then b.extract (data + 100) (data + 132) else ByteArray.empty
       let commission := if Wire.u32 b data == 3 && dataLen >= 134 then Wire.u16 b (data + 132) else if dataLen > 68 then 100 * Wire.u8 b (data + 68) else 0
       voters := voters.push ⟨b.extract o (o + 32), b.extract (data + 4) (data + 36), stake, bls, collector, commission⟩
@@ -187,7 +187,7 @@ def parse (b : ByteArray) : Manifest := Id.run do
     return Manifest.failed "manifest too short"
   let mut o := 8
   let mut blockhash := ByteArray.empty
-  if b[o]! == 1 then
+  if Wire.u8 b o == 1 then
     blockhash := b.extract (o + 1) (o + 33)
     o := o + 33
   else
@@ -215,7 +215,7 @@ def parse (b : ByteArray) : Manifest := Id.run do
   let capitalization := Wire.u64 b (o + 24)
   o := o + 40
   let mut hashesPerTick : UInt64 := 0
-  if b[o]! == 1 then
+  if Wire.u8 b o == 1 then
     hashesPerTick := Wire.u64 b (o + 1)
     o := o + 9
   else
@@ -233,7 +233,7 @@ def parse (b : ByteArray) : Manifest := Id.run do
   o := o + 104 + 16 + 33 + 8 + 66
   let slotsPerEpoch := Wire.u64 b o
   let leaderScheduleOffset := Wire.u64 b (o + 8)
-  let warmup := b[o + 16]! != 0
+  let warmup := Wire.u8 b (o + 16) != 0
   let firstNormalEpoch := Wire.u64 b (o + 17)
   let firstNormalSlot := Wire.u64 b (o + 25)
   -- (inflation: six numbers)
@@ -287,9 +287,9 @@ def parse (b : ByteArray) : Manifest := Id.run do
     lamportsPerSignature := Wire.u64 b o
     o := o + 8
   if o < b.size then
-    o := if b[o]! == 1 then Wire.adv b o 89 else o + 1
+    o := if Wire.u8 b o == 1 then Wire.adv b o 89 else o + 1
   if o < b.size then
-    o := if b[o]! == 1 then Wire.adv b o 33 else o + 1
+    o := if Wire.u8 b o == 1 then Wire.adv b o 33 else o + 1
   if o < b.size && o + 8 <= b.size then
     let n := (Wire.u64 b o).toNat
     o := o + 8
@@ -314,14 +314,14 @@ def parse (b : ByteArray) : Manifest := Id.run do
   if !(Wire.ok o) then
     return Manifest.failed "manifest: epoch stakes do not parse"
   if o < b.size then
-    if b[o]! == 1 then
+    if Wire.u8 b o == 1 then
       if o + 2049 > b.size then
         return Manifest.failed "manifest: lattice hash cut short"
       ltHash := b.extract (o + 1) (o + 2049)
       o := o + 2049
     else
       o := o + 1
-  if o < b.size && b[o]! == 1 && o + 33 <= b.size then
+  if o < b.size && Wire.u8 b o == 1 && o + 33 <= b.size then
     blockId := b.extract (o + 1) (o + 33)
   -- newer manifests leave the epoch field unused: it follows from the slot
   let counted := if slotsPerEpoch != 0 && slot >= firstNormalSlot then firstNormalEpoch + (slot - firstNormalSlot) / slotsPerEpoch else epoch
