@@ -113,3 +113,31 @@ def main : IO Unit := do
   IO.println s!"an account with a rent epoch: {Accounts.recRentEpoch odd}, {Accounts.recLamports odd} lamports, data intact {Accounts.recData odd == dataOf 5 0}; without: {Accounts.recRentEpoch (recordOf 3 0) == Accounts.noRent}"
   IO.println s!"damaged packing is not unpacked: {(Accounts.unpackZeros (ByteArray.empty.push 5) 0 1 6).size} {(Accounts.unpackZeros (ByteArray.empty.push 200) 0 1 6).size}"
   IO.println s!"which shard: {Accounts.shardOf (address 1) 0 16} {Accounts.shardOf (address 2) 0 16} {Accounts.shardOf (address 3) 0 16} of 16"
+  -- Replay logs reopen at the saved end; a newer, uncommitted version must not enter the index.
+  let old := recordOf 1 0
+  let newer := recordOf 1 1
+  let path := Accounts.Shard.path dir "accounts" 9
+  let fd ← Sys.openFile path 0x242
+  let wrote ← Sys.writeFully fd (old ++ newer)
+  let synced ← Sys.sync fd
+  Sys.close fd
+  IO.println s!"replay log written and synced: {wrote && synced}"
+  let committed := old.size.toUInt64
+  let readOnly ← Accounts.Shard.reopen dir 9 seed committed false
+  let (_, oldLoc) ← readOnly.locate ByteArray.empty old 0
+  IO.println s!"read-only reopen: {!readOnly.failed && (← readOnly.recordAt ByteArray.empty oldLoc) == old}, suffix preserved {(← Sys.fileSize readOnly.fd) == (old.size + newer.size).toUInt64}"
+  Sys.close readOnly.fd
+  let invalid ← Accounts.Shard.reopen dir 9 seed (committed + 1) true
+  IO.println s!"incomplete saved boundary rejected: {invalid.failed}, file preserved {(← Sys.fileSize invalid.fd) == (old.size + newer.size).toUInt64}"
+  Sys.close invalid.fd
+  let filling ← Accounts.Shard.reopen dir 9 seed committed true
+  let (entry, loc) ← filling.locate ByteArray.empty newer 0
+  let trimmed ← Sys.fileSize filling.fd
+  let indexed ← filling.point entry (loc == Accounts.none_) (Accounts.Shard.keyOf newer 0) committed
+  let flushed ← indexed.flush newer
+  Sys.close flushed.fd
+  let final ← Accounts.Shard.reopen dir 9 seed flushed.flushed false
+  let (_, finalLoc) ← final.locate ByteArray.empty newer 0
+  IO.println s!"resume trims and appends: {trimmed == committed && !flushed.failed && !final.failed && (← final.recordAt ByteArray.empty finalLoc) == newer}"
+  Sys.close final.fd
+  IO.println s!"invalid descriptor: sync {← Sys.sync 0xFFFFFFFFFFFFFFFF}, truncate {← Sys.truncate 0xFFFFFFFFFFFFFFFF 0}"
