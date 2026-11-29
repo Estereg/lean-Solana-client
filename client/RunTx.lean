@@ -40,11 +40,11 @@ def short (key : ByteArray) : String :=
   Fmt.padRight text 44
 
 def main : IO Unit := do
-  let argc ← Sys.argc
-  if argc < 3 then
+  let args ← RunProgram.args
+  if args.size < 3 then
     IO.print usage
     return
-  let encoded ← Sys.arg 2
+  let encoded := args[2]!
   if encoded == "--help" || encoded == "-h" then
     IO.print usage
     return
@@ -55,8 +55,8 @@ def main : IO Unit := do
   let mut verify := true
   let mut full := false
   let mut i := 3
-  while i < argc do
-    let a ← Sys.arg i
+  while i < args.size do
+    let a := args[i]!
     if a == "--full" || a == "--no-verify" then
       if a == "--full" then
         full := true
@@ -64,9 +64,10 @@ def main : IO Unit := do
         verify := false
       i := i + 1
     else
-      if i + 1 >= argc then
+      if i + 1 >= args.size then
         RunProgram.fail s!"{a} needs a value"
-      let v ← Sys.arg (i + 1)
+        return
+      let v := args[i + 1]!
       if a == "--account" then
         specs := specs.push v
       else if a == "--program" then
@@ -90,6 +91,7 @@ def main : IO Unit := do
     let f := RunProgram.split spec 61
     if f.size != 2 || (Base58.decode f[0]!).size != 32 then
       RunProgram.fail s!"--program expects ADDRESS=FILE, got '{spec}'"
+      return
     let bytes ← Sys.readFile f[1]! 0x1000000
     if bytes.size == 0 then
       RunProgram.fail s!"cannot read {f[1]!}"
@@ -111,6 +113,7 @@ def main : IO Unit := do
     let f := RunProgram.split spec 58
     if f.size != 4 then
       RunProgram.fail s!"account '{spec}' should be ADDRESS:OWNER:LAMPORTS:DATAHEX"
+      return
     let address := Base58.decode f[0]!
     let owner := if f[1]! == "system" then Sbpf.systemProgram else Base58.decode f[1]!
     if address.size != 32 || owner.size != 32 then
@@ -121,6 +124,9 @@ def main : IO Unit := do
     | none => RunProgram.fail s!"account '{spec}': lamports is not a number"
     | some lamports => bank := bank.set ⟨address, owner, lamports, Hex.decode f[3]!, false⟩
 
+  if tx.signatures.size == 0 || msg.keys.size == 0 then
+    RunProgram.fail "not a transaction: it has no signature or names no account"
+    return
   IO.println s!"transaction  {Base58.encode tx.signatures[0]!}"
   IO.println s!"             {if msg.versioned then "version 0" else "legacy"} · {tx.signatures.size} signature{if tx.signatures.size == 1 then "" else "s"} · {msg.keys.size} accounts{if msg.lookups.size != 0 then s!" + {msg.lookups.size} address table" else ""}"
   IO.println s!"fee payer    {Base58.encode msg.keys[0]!}"

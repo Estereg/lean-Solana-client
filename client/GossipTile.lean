@@ -96,7 +96,8 @@ def ingest (st : State) (v : ByteArray) : State := Id.run do
       nodes := nodes.set row Nodes.fSnapshot slot
     -- the full snapshot it announces, and that snapshot's hash
     let full := Crds.fullSnapshotSlot v info.body
-    if row != Nodes.notFound && full != 0 && full >= nodes.get row Nodes.fFullSlot && full < 0x10000000000 then
+    -- (one that announces a snapshot is long enough to hold it: the body lies within it)
+    if row != Nodes.notFound && full != 0 && info.body < v.size && full >= nodes.get row Nodes.fFullSlot && full < 0x10000000000 then
       nodes := nodes.set row Nodes.fFullSlot full
       for i in [0:4] do
         nodes := nodes.set row (Nodes.fFullHash + i) (Wire.u64 v (info.body + 40 + 8 * i))
@@ -130,7 +131,7 @@ def pullRound (sh : Shared) (cfg : Config) (st : State) (rng : UInt64) : IO UInt
   let mut targets := cfg.entrypoints
   let n := st.nodes.count
   if n > 0 then
-    for _ in [0:cfg.fanout] do
+    for _ in [0:cfg.fanout.toNat] do
       r := xorshift r
       let row := (r % n.toUInt64).toNat
       let addr := st.nodes.get row Nodes.fAddr
@@ -166,30 +167,20 @@ def publish (st : State) (sh : Shared) : IO Unit := do
   let nodes := st.nodes
   Directory.write sh.directory nodes
   let mut clients : Array UInt64 := Array.replicate 16 0
-  let mut vkeys : Array UInt64 := Array.emptyWithCapacity 64
-  let mut vcounts : Array UInt64 := Array.emptyWithCapacity 64
+  let mut versions := Tally.create 64
   -- the three newest snapshot slots, each vouched for by a different node
   let mut t0 : UInt64 := 0
   let mut t1 : UInt64 := 0
   let mut t2 : UInt64 := 0
   let mut known : UInt64 := 0
   let mut reporters : UInt64 := 0
-  for row in [0:nodes.count] do
+  for row in [0:min nodes.count Directory.capacity] do
     let client := nodes.get row Nodes.fClient
     if client != 0 then
       known := known + 1
       let bucket := if client - 1 < 14 then (client - 1).toNat else 14
       clients := clients.set! bucket (clients[bucket]! + 1)
-      let ver := nodes.get row Nodes.fVersion
-      let mut found := false
-      for j in [0:vkeys.size] do
-        if vkeys[j]! == ver then
-          vcounts := vcounts.set! j (vcounts[j]! + 1)
-          found := true
-          break
-      if !found then
-        vkeys := vkeys.push ver
-        vcounts := vcounts.push 1
+      versions := versions.add (nodes.get row Nodes.fVersion)
     let snap := nodes.get row Nodes.fSnapshot
     if snap != 0 then
       reporters := reporters + 1
@@ -213,20 +204,12 @@ def publish (st : State) (sh : Shared) : IO Unit := do
     m.set (M.kinds + k) st.kinds[k]!
   for c in [0:16] do
     m.set (M.clients + c) clients[c]!
+  -- the eight most common versions
+  let top := versions.ranked
   for i in [0:8] do
-    let mut best := 0
-    let mut bestCount : UInt64 := 0
-    for j in [0:vkeys.size] do
-      if vcounts[j]! > bestCount then
-        best := j
-        bestCount := vcounts[j]!
-    if bestCount == 0 then
-      m.set (M.versions + 2 * i) 0
-      m.set (M.versions + 2 * i + 1) 0
-    else
-      m.set (M.versions + 2 * i) vkeys[best]!
-      m.set (M.versions + 2 * i + 1) bestCount
-      vcounts := vcounts.set! best 0
+    let (key, count) := if i < top.size then top[i]! else (0, 0)
+    m.set (M.versions + 2 * i) key
+    m.set (M.versions + 2 * i + 1) count
 
 def gossipTile (sh : Shared) (cfg : Config) : IO Unit := do
   let mut st := State.create storeCap

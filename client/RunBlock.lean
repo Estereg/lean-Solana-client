@@ -96,32 +96,35 @@ def parseAddr (s : String) : UInt32 × UInt16 :=
   let f := RunProgram.split s 58
   if f.size != 2 then (0, 0) else (Ip.parse f[0]!, (number f[1]!).toUInt16)
 
-/-- Elements `[start, stop)` of an array of shreds. -/
-def slice (a : Array ByteArray) (start stop : Nat) : Array ByteArray := Id.run do
-  let mut out : Array ByteArray := Array.emptyWithCapacity (stop - start)
-  for i in [start:stop] do
-    out := out.push a[i]!
-  return out
-
 /-- State of fetching one slot's data shreds. -/
 structure Fetch where
+  /-- by index: `Shred.maxData` of them, empty where none is here -/
   shreds : Array ByteArray
-  /-- index of the slot's last shred, or `Wire.bad` while unknown -/
+  /-- index of the slot's last shred, or `Shred.maxData` (which is none) while unknown -/
   last : Nat
-  have_ : Nat
-  requests : Nat
-  pings : Nat
+  have_ : UInt64
+  requests : UInt64
+  pings : UInt64
   /-- the first index asked for, and how many were -/
   first : Nat
   wanted : Nat
 
 /-- Did everything that was asked for arrive? -/
-def Fetch.complete (f : Fetch) : Bool := f.last != Wire.bad && f.have_ >= f.wanted
+def Fetch.complete (f : Fetch) : Bool := f.last < Shred.maxData && f.have_ >= f.wanted.toUInt64
+
+/-- The slot's data shreds in order, if all of them arrived (none otherwise). -/
+def Fetch.block (f : Fetch) : Array ByteArray := Id.run do
+  let mut out : Array ByteArray := Array.emptyWithCapacity 0
+  if f.complete && f.last < f.shreds.size then
+    out := Array.emptyWithCapacity (f.last + 1)
+    for i in [0:f.last + 1] do
+      out := out.push f.shreds[i]!
+  return out
 
 /-- From the last shreds of a block: its blockhash and the Merkle root of its
 last set, which the next block must build on. Empty if they cannot be read. -/
 def ending (f : Fetch) : ByteArray × ByteArray := Id.run do
-  if !f.complete then
+  if !f.complete || f.last >= f.shreds.size then
     return (ByteArray.empty, ByteArray.empty)
   -- walk back from the end to just after the previous "data complete" mark
   let mut from_ := f.last
@@ -145,30 +148,29 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
   let mut peers := peers0
   let mut shreds : Array ByteArray := Array.replicate Shred.maxData ByteArray.empty
   let mut last := knownLast
-  let mut have_ := 0
+  let mut have_ : UInt64 := 0
   -- shreds in hand before asking: only the others are requested
   for i in [0:already.size] do
     if i < Shred.maxData && already[i]!.size != 0 then
       shreds := shreds.set! i already[i]!
       have_ := have_ + 1
-  let mut requests := 0
-  let mut pings := 0
+  let mut requests : UInt64 := 0
+  let mut pings : UInt64 := 0
   let mut nonce : UInt64 := 1
   -- when each shred was last asked for
   let mut asked : Array UInt64 := Array.replicate Shred.maxData 0
   let mut first := 0
-  let mut wanted := if knownLast == Wire.bad then 0 else knownLast + 1
+  let mut wanted := if knownLast >= Shred.maxData then 0 else knownLast + 1
   let started ← Sys.nowMs
-  let mut round := 0
-  let mut turn := 0
+  let mut round : UInt64 := 0
+  let mut turn : UInt64 := 0
   repeat
     let now ← Sys.nowMs
-    if now - started > budgetMs || (last != Wire.bad && have_ >= wanted) then
+    if now - started > budgetMs || (last < Shred.maxData && have_ >= wanted.toUInt64) then
       break
     -- ask: while the end is unknown, everyone for the highest shred; then, for each missing shred, the next peer in turn
-    if last == Wire.bad then
-      for k in [0:peers.size] do
-        let p := peers[k]!
+    if last >= Shred.maxData then
+      for p in peers do
         if p.state != 2 || round % 4 == 0 then
           let _ ← Sys.sendTo sock p.ip p.port (Repair.request Repair.highestWindowIndex seed pubkey p.key now nonce slot 0)
           nonce := nonce + 1
@@ -179,14 +181,14 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
         if shreds[i]!.size == 0 && sent < 400 && now - asked[i]! >= 700 then
           asked := asked.set! i now
           -- prefer peers that have answered; fall back to the rest
-          let mut chosen := Wire.bad
+          let mut chosen := peers.size
           for _ in [0:peers.size] do
-            turn := (turn + 1) % peers.size
-            if chosen == Wire.bad && peers[turn]!.state == 1 then
-              chosen := turn
-          if chosen == Wire.bad then
-            turn := (turn + 1) % peers.size
-            chosen := turn
+            turn := (turn + 1) % peers.size.toUInt64
+            if chosen >= peers.size && peers[turn.toNat]!.state == 1 then
+              chosen := turn.toNat
+          if chosen >= peers.size then
+            turn := (turn + 1) % peers.size.toUInt64
+            chosen := turn.toNat
           -- (with nobody to ask there is nothing to send)
           if chosen >= peers.size then
             break
@@ -197,18 +199,18 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
           sent := sent + 1
     round := round + 1
     -- listen for a while
-    let listenUntil := now + (if last == Wire.bad then 300 else 100)
+    let listenUntil := now + (if last >= Shred.maxData then 300 else 100)
     repeat
       let d ← Sys.recvFrom sock 1500
       if d.data.size == 0 then
         if (← Sys.nowMs) >= listenUntil then
           break
       else
-        let mut who := Wire.bad
+        let mut who := peers.size
         for k in [0:peers.size] do
           if peers[k]!.ip == d.ip && peers[k]!.port == d.port then
             who := k
-        if who != Wire.bad then
+        if who < peers.size then
           if d.data.size == 132 then
             -- a stranger's ping: prove we hold our key, then it will answer
             if Repair.isPing d.data then
@@ -219,13 +221,13 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
             let h := Shred.parse p
             if h.ok && h.isData && h.slot == slot && h.index.toNat < Shred.maxData then
               peers := peers.set! who { peers[who]! with state := 1 }
-              if h.flags &&& Shred.flagLastInSlot == Shred.flagLastInSlot && last == Wire.bad then
+              if h.flags &&& Shred.flagLastInSlot == Shred.flagLastInSlot && last >= Shred.maxData then
                 last := h.index.toNat
                 first := if tail != 0 && last + 1 > tail then last + 1 - tail else 0
                 wanted := last + 1 - first
                 if tail != 0 then
                   have_ := 0
-              if shreds[h.index.toNat]!.size == 0 && (last == Wire.bad || h.index.toNat >= first) then
+              if shreds[h.index.toNat]!.size == 0 && (last >= Shred.maxData || h.index.toNat >= first) then
                 shreds := shreds.set! h.index.toNat p
                 have_ := have_ + 1
         if (← Sys.nowMs) >= listenUntil then
@@ -238,7 +240,7 @@ def fetchFrom (sock : UInt64) (seed pubkey : ByteArray) (peers0 : Array Peer) (s
 /-- `fetchFrom` with nothing in hand. -/
 def fetch (sock : UInt64) (seed pubkey : ByteArray) (peers : Array Peer) (slot : UInt64) (tail : Nat) (budgetMs : UInt64)
     : IO (Fetch × Array Peer) :=
-  fetchFrom sock seed pubkey peers slot tail budgetMs (Array.emptyWithCapacity 0) Wire.bad
+  fetchFrom sock seed pubkey peers slot tail budgetMs (Array.emptyWithCapacity 0) Shred.maxData
 
 def magic : ByteArray := "LSBLOCK1".toUTF8
 
@@ -302,29 +304,31 @@ def learn (node : String) (want : Nat) : IO (UInt64 × ByteArray × Array Peer �
     at_ := findAt listing "\"identity\": ".toUTF8 (at_ + 1)
   let random ← IO.getRandomBytes 8
   let mut peers : Array Peer := Array.emptyWithCapacity want
+  -- every `stride`-th of them, from a random one of the first
   let stride := if known.size > want then known.size / want else 1
   let offset := (Wire.u64 random 0).toNat % stride
-  for k in [0:want] do
-    if offset + k * stride < known.size then
-      peers := peers.push known[offset + k * stride]!
+  for j in [0:known.size] do
+    if j % stride == offset && peers.size < want then
+      peers := peers.push known[j]!
   return (number (jsonField summary "tipSlot" 0), candidates, peers, known.size)
 
 def main : IO Unit := do
-  let argc ← Sys.argc
+  let args ← RunProgram.args
   let mut slot : UInt64 := 0
   let mut save := ""
   let mut node := "127.0.0.1:9184"
   let mut want : UInt64 := 24
   let mut i := 2
-  while i < argc do
-    let a ← Sys.arg i
+  while i < args.size do
+    let a := args[i]!
     if a == "--help" || a == "-h" then
       IO.print usage
       return
     if a == "--node" || a == "--peers" || a == "--save" || a == "--file" then
-      if i + 1 >= argc then
+      if i + 1 >= args.size then
         RunProgram.fail s!"{a} needs a value"
-      let v ← Sys.arg (i + 1)
+        return
+      let v := args[i + 1]!
       if a == "--file" then
         fromFile v
         return
@@ -362,12 +366,14 @@ def main : IO Unit := do
   for p in asked do
     if p.state == 1 then
       answered := answered + 1
-  if got.last == Wire.bad then
+  if got.last >= Shred.maxData then
     RunProgram.fail s!"nobody returned the end of slot {slot} ({got.requests} requests, {got.pings} pings answered): it may have been skipped, or is too old or too new"
-  if !got.complete then
+    return
+  let shreds := got.block
+  if shreds.size == 0 then
     RunProgram.fail s!"only {got.have_} of {got.last + 1} shreds arrived in time"
+    return
   IO.println s!"fetched      {got.have_} shreds in {t1 - t0} ms · {got.requests} requests · {answered} validators answered · {got.pings} pings answered"
-  let shreds := slice got.shreds 0 (got.last + 1)
 
   -- the parent's blockhash, from the end of the parent block: its last batch of entries
   let first := Shred.parse shreds[0]!

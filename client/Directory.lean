@@ -59,7 +59,7 @@ def read (base : UInt64) : IO Snapshot := do
     let kp := Unsafe.addr keys
     Mem.copy (kp + 24) (base + keysAt) (n * 32)
     let keys ← Sys.setSize keys (n * 32)
-    let info := Sys.scratch (n.toNat * row)
+    let info := Sys.scratch (n * row.toUInt64).toNat
     let ip := Unsafe.addr info
     Mem.copy (ip + 24) (base + infoAt) (n * row.toUInt64)
     let info ← Sys.setSize info (n * row.toUInt64)
@@ -70,6 +70,6 @@ def read (base : UInt64) : IO Snapshot := do
 
 /-- One field of one row of a snapshot. -/
 def Snapshot.field (s : Snapshot) (row field : Nat) : UInt64 :=
-  Wire.u64 s.info (row * Directory.row + field * 8)
+  Wire.u64 s.info ((row * Nodes.fields + field) * 8)
 
 end Directory

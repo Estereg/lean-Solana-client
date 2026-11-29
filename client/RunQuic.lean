@@ -19,6 +19,14 @@ def fail (why : String) : IO Unit := do
   IO.eprintln s!"leansol quic: {why}"
   Sys.exit 1
 
+/-- A connection taken, where its other end is, and whether it has been announced. -/
+structure Peer where
+  conn : Quic.Conn
+  ip : UInt32
+  port : UInt16
+  said : Bool
+  deriving Inhabited
+
 /-- Takes connections on a port for some seconds, as a validator's vote port does: says who connected,
 and sends every datagram received back to its sender. -/
 def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seconds : UInt64) (renew : Bool) : IO Unit := do
@@ -27,12 +35,8 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
     fail s!"cannot listen on UDP port {port}"
   Sys.setTimeout sock 20 100
   IO.println s!"listening on port {port} as {Base58.encode identity}, speaking {protocol}"
-  -- the connections, and for each where its other end is
-  let mut conns : Array Quic.Conn := Array.emptyWithCapacity 8
-  let mut ips : Array UInt32 := Array.emptyWithCapacity 8
-  let mut ports : Array UInt16 := Array.emptyWithCapacity 8
-  let mut said : Array Bool := Array.emptyWithCapacity 8
-  let mut echoed := 0
+  let mut peers : Array Peer := Array.emptyWithCapacity 8
+  let mut echoed : UInt64 := 0
   let started ← Sys.nowMs
   repeat
     if (← Sys.nowMs) - started > 1000 * seconds then
@@ -41,35 +45,37 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
     let d := got.data
     if d.size < 20 then
       -- (nothing came for a tenth of a second: the acknowledgements saved up go out)
-      for k in [0:conns.size] do
-        let (c, out) := conns[k]!.tick
-        conns := conns.set! k c
+      for k in [0:peers.size] do
+        let p := peers[k]!
+        let (c, out) := p.conn.tick
+        peers := peers.set! k { p with conn := c }
         for a in out do
-          let _ ← Sys.sendTo sock ips[k]! ports[k]! a
+          let _ ← Sys.sendTo sock p.ip p.port a
       continue
     -- whose it is: by the id it is addressed to, or, for a first packet, by where it comes from
     let long := d[0]! &&& 0x80 != 0
     let to := if long then d.extract 6 (6 + d[5]!.toNat) else d.extract 1 9
-    let mut at_ := conns.size
-    for k in [0:conns.size] do
-      if conns[k]!.ours == to || (long && ips[k]! == got.ip && ports[k]! == got.port && !conns[k]!.established) then
+    let mut at_ := peers.size
+    for k in [0:peers.size] do
+      let p := peers[k]!
+      if p.conn.ours == to || (long && p.ip == got.ip && p.port == got.port && !p.conn.established) then
         at_ := k
-    if at_ == conns.size then
+    if at_ >= peers.size then
       let fresh ← IO.getRandomBytes 72
       match Quic.accept d (fresh.extract 0 32) (fresh.extract 32 64) (fresh.extract 64 72) seed identity protocol with
       | none => continue
-      | some c =>
-        conns := conns.push c
-        ips := ips.push got.ip
-        ports := ports.push got.port
-        said := said.push false
-    let (c0, answers) := conns[at_]!.receive d
+      | some c => peers := peers.push ⟨c, got.ip, got.port, false⟩
+    if at_ >= peers.size then
+      continue -- (it was found or has just been added: this only makes it plain)
+    let p := peers[at_]!
+    let (c0, answers) := p.conn.receive d
     let mut c := c0
+    let mut said := p.said
     for a in answers do
       let _ ← Sys.sendTo sock got.ip got.port a
-    if c.established && !said[at_]! then
+    if c.established && !said then
       IO.println s!"  {Ip.toString got.ip}:{got.port} connected; the other side is {Base58.encode c.tls.peer}"
-      said := said.set! at_ true
+      said := true
     for message in c.received do
       IO.println s!"  a datagram of {message.size} bytes, sent back"
       echoed := echoed + 1
@@ -80,13 +86,13 @@ def listen (port : UInt16) (protocol : String) (seed identity : ByteArray) (seco
       c := after
       let _ ← Sys.sendTo sock got.ip got.port packet
     c := { c with received := Array.emptyWithCapacity 8 }
-    if c.closed && said[at_]! then
+    if c.closed && said then
       IO.println s!"  {c.error}"
-      said := said.set! at_ false
-    conns := conns.set! at_ c
+      said := false
+    peers := peers.set! at_ { p with conn := c, said := said }
 
 def main : IO Unit := do
-  let argc ← Sys.argc
+  let args ← RunProgram.args
   let mut target := ""
   let mut protocol := "solana-tpu"
   let mut identityFile := ""
@@ -94,19 +100,19 @@ def main : IO Unit := do
   let mut seconds : UInt64 := 10
   let mut renewKeys := false
   let mut i := 2
-  while i < argc do
-    let a ← Sys.arg i
-    if a == "--identity" && i + 1 < argc then
-      identityFile := ← Sys.arg (i + 1)
+  while i < args.size do
+    let a := args[i]!
+    if a == "--identity" && i + 1 < args.size then
+      identityFile := args[i + 1]!
       i := i + 2
-    else if a == "--listen" && i + 1 < argc then
-      listenPort := (RunBlock.number (← Sys.arg (i + 1))).toUInt16
+    else if a == "--listen" && i + 1 < args.size then
+      listenPort := (RunBlock.number args[i + 1]!).toUInt16
       i := i + 2
     else if a == "--renew" then
       renewKeys := true
       i := i + 1
-    else if a == "--seconds" && i + 1 < argc then
-      seconds := RunBlock.number (← Sys.arg (i + 1))
+    else if a == "--seconds" && i + 1 < args.size then
+      seconds := RunBlock.number args[i + 1]!
       i := i + 2
     else
       if target == "" then
@@ -138,7 +144,7 @@ def main : IO Unit := do
   let started ← Sys.nowMs
   let mut last := started
   let mut said := 0
-  let mut heard := 0
+  let mut heard : UInt64 := 0
   let mut first := ByteArray.empty
   repeat
     let now ← Sys.nowMs

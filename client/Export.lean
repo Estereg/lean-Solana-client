@@ -111,15 +111,16 @@ def json (sh : Shared) (cfg : Config) (withNodes : Bool) : IO String := do
   -- breakdowns, most common first
   s := s ++ "  \"clients\": {"
   let mut first := true
-  for i in clients.order do
-    let key := clients.keys[i]!
+  for entry in clients.ranked do
+    let (key, count) := entry
     let name := if key == 14 then "other" else Crds.clientName key
-    s := s ++ (if first then "" else ", ") ++ s!"\"{name}\": {clients.counts[i]!}"
+    s := s ++ (if first then "" else ", ") ++ s!"\"{name}\": {count}"
     first := false
   s := s ++ "},\n  \"versions\": {"
   first := true
-  for i in versions.order do
-    s := s ++ (if first then "" else ", ") ++ s!"\"{versionString versions.keys[i]!}\": {versions.counts[i]!}"
+  for entry in versions.ranked do
+    let (key, count) := entry
+    s := s ++ (if first then "" else ", ") ++ s!"\"{versionString key}\": {count}"
     first := false
   s := s ++ "},\n  \"records\": {"
   first := true
@@ -232,22 +233,24 @@ def prometheus (sh : Shared) (cfg : Config) : IO String := do
   s := s ++ sample "leansol_pings_answered_total" "counter" "Ping challenges answered with a pong."
     (← m.get M.pongsTx)
   let mut dropped : UInt64 := 0
-  for i in [0:sh.toVerify.size] do
-    dropped := dropped + (← sh.toVerify[i]!.dropped) + (← sh.toGossip[i]!.dropped)
+  for ring in sh.toVerify do
+    dropped := dropped + (← ring.dropped)
+  for ring in sh.toGossip do
+    dropped := dropped + (← ring.dropped)
   s := s ++ sample "leansol_ring_dropped_total" "counter" "Messages dropped because an IPC ring was full."
     (dropped + (← sh.toNet.dropped))
   s := s ++ "# HELP leansol_records_total Records accepted, by CRDS type.\n# TYPE leansol_records_total counter\n"
   for k in [0:14] do
     s := s ++ "leansol_records_total{" ++ s!"type=\"{Crds.kindName k}\"" ++ "} " ++ s!"{← m.get (M.kinds + k)}\n"
   s := s ++ "# HELP leansol_nodes_by_client Nodes per validator client.\n# TYPE leansol_nodes_by_client gauge\n"
-  for i in clients.order do
-    let key := clients.keys[i]!
+  for entry in clients.ranked do
+    let (key, count) := entry
     let name := if key == 14 then "other" else Crds.clientName key
-    s := s ++ "leansol_nodes_by_client{" ++ s!"client=\"{name}\"" ++ "} " ++ s!"{clients.counts[i]!}\n"
+    s := s ++ "leansol_nodes_by_client{" ++ s!"client=\"{name}\"" ++ "} " ++ s!"{count}\n"
   s := s ++ "# HELP leansol_nodes_by_version Nodes per software version.\n# TYPE leansol_nodes_by_version gauge\n"
-  for i in versions.order do
-    s := s ++ "leansol_nodes_by_version{" ++ s!"version=\"{versionString versions.keys[i]!}\"" ++ "} " ++
-      s!"{versions.counts[i]!}\n"
+  for entry in versions.ranked do
+    let (key, count) := entry
+    s := s ++ "leansol_nodes_by_version{" ++ s!"version=\"{versionString key}\"" ++ "} " ++ s!"{count}\n"
   return s
 
 end Export

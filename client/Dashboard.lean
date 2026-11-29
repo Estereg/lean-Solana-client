@@ -48,6 +48,16 @@ def sample (sh : Shared) : IO Sample := do
 def perSec (delta : UInt64) (ms : Nat) : UInt64 :=
   if ms == 0 then 0 else delta * 1000 / ms.toUInt64
 
+/-- The place of the largest count (of equals, the first), or the array's size if all are zero. -/
+def largest (counts : Array UInt64) : Nat := Id.run do
+  let mut best := counts.size
+  let mut bestCount : UInt64 := 0
+  for j in [0:counts.size] do
+    if counts[j]! > bestCount then
+      best := j
+      bestCount := counts[j]!
+  return best
+
 def row (label value : String) : String :=
   "   " ++ Fmt.padRight label 20 ++ Fmt.padLeft value 13
 
@@ -82,26 +92,17 @@ def frame (sh : Shared) (cfg : Config) (startMs : Nat) (prev cur : Sample) : IO 
 
   -- clients and versions side by side
   s := s ++ s!" {bold}CLIENTS{reset}{Fmt.spaces 40}{bold}VERSIONS{reset}{eol}"
-  let mut cIds : Array Nat := Array.emptyWithCapacity 16
   let mut cCounts : Array UInt64 := Array.emptyWithCapacity 16
   for c in [0:15] do
-    let count ← m.get (M.clients + c)
-    if count != 0 then
-      cIds := cIds.push c
-      cCounts := cCounts.push count
+    cCounts := cCounts.push (← m.get (M.clients + c))
   for line in [0:6] do
     -- next most common client
-    let mut best := 0
-    let mut bestCount : UInt64 := 0
-    for j in [0:cCounts.size] do
-      if cCounts[j]! > bestCount then
-        best := j
-        bestCount := cCounts[j]!
+    let best := largest cCounts
     let mut left := Fmt.spaces 47
-    if bestCount != 0 then
-      let name := if cIds[best]! == 14 then "other" else Crds.clientName cIds[best]!.toUInt64
-      left := "   " ++ Fmt.padRight name 22 ++ Fmt.padLeft (Fmt.thousands bestCount) 6 ++ "  " ++ cyan ++
-        Fmt.bar bestCount nodes 14 ++ reset
+    if best < cCounts.size then
+      let name := if best == 14 then "other" else Crds.clientName best.toUInt64
+      left := "   " ++ Fmt.padRight name 22 ++ Fmt.padLeft (Fmt.thousands cCounts[best]!) 6 ++ "  " ++ cyan ++
+        Fmt.bar cCounts[best]! nodes 14 ++ reset
       cCounts := cCounts.set! best 0
     let vkey ← m.get (M.versions + 2 * line)
     let vcount ← m.get (M.versions + 2 * line + 1)
@@ -118,14 +119,9 @@ def frame (sh : Shared) (cfg : Config) (startMs : Nat) (prev cur : Sample) : IO 
   for k in [0:14] do
     kCounts := kCounts.push (← m.get (M.kinds + k))
   for i in [0:5] do
-    let mut best := 0
-    let mut bestCount : UInt64 := 0
-    for k in [0:14] do
-      if kCounts[k]! > bestCount then
-        best := k
-        bestCount := kCounts[k]!
-    if bestCount != 0 then
-      s := s ++ (if i == 0 then "" else s!" {dim}·{reset} ") ++ s!"{Crds.kindName best} {Fmt.thousands bestCount}"
+    let best := largest kCounts
+    if best < kCounts.size then
+      s := s ++ (if i == 0 then "" else s!" {dim}·{reset} ") ++ s!"{Crds.kindName best} {Fmt.thousands kCounts[best]!}"
       kCounts := kCounts.set! best 0
   s := s ++ eol ++ eol
 
@@ -141,15 +137,15 @@ def frame (sh : Shared) (cfg : Config) (startMs : Nat) (prev cur : Sample) : IO 
   let mut dropped : UInt64 := 0
   for i in [0:nverify] do
     -- share of wall time this tile spent inside Ed25519
-    let pct := if dt == 0 then 0 else (cur.busyUs[i]! - prev.busyUs[i]!) / (dt.toUInt64 * 10)
+    let pct := if dt != 0 && i < cur.busyUs.size && i < prev.busyUs.size then (cur.busyUs[i]! - prev.busyUs[i]!) / (dt.toUInt64 * 10) else 0
     load := load ++ Fmt.padLeft s!"{pct}%" 5
     queued := queued + (← sh.toVerify[i]!.depth)
     dropped := dropped + (← sh.toVerify[i]!.dropped)
   s := s ++ s!"   {yellow}verify {reset}  {Fmt.padLeft (Fmt.thousands (perSec (cur.sigs - prev.sigs) dt)) 7} sig/s" ++
     s!"  load{load}   queued {queued}  dropped {dropped}{eol}"
   let mut gq : UInt64 := 0
-  for i in [0:nverify] do
-    gq := gq + (← sh.toGossip[i]!.depth)
+  for ring in sh.toGossip do
+    gq := gq + (← ring.depth)
   s := s ++ s!"   {yellow}gossip {reset}  pulls {Fmt.thousands (← m.get M.pullsTx)}" ++
     s!" · pings answered {Fmt.thousands (← m.get M.pongsTx)}" ++
     s!" · bloom partitions {(1 : UInt64) <<< (← m.get M.maskBits)}   queued {gq}{eol}"

@@ -46,11 +46,11 @@ def split (s : String) (sep : UInt8) : Array String := Id.run do
   let b := s.toUTF8
   let mut parts : Array String := Array.emptyWithCapacity 6
   let mut start := 0
-  for i in [0:b.size + 1] do
-    if i == b.size || b[i]! == sep then
+  for i in [0:b.size] do
+    if b[i]! == sep then
       parts := parts.push (String.fromUTF8! (b.extract start i))
       start := i + 1
-  return parts
+  return parts.push (String.fromUTF8! (b.extract start b.size))
 
 def isHex (s : String) : Bool := Id.run do
   let b := s.toUTF8
@@ -78,6 +78,13 @@ def fail (msg : String) : IO Unit := do
   IO.eprintln s!"leansol run: {msg}"
   Sys.exit 2
 
+/-- The command line (0 is the program's name). -/
+def args : IO (Array String) := do
+  let mut out : Array String := Array.emptyWithCapacity 16
+  for i in [0:(← Sys.argc)] do
+    out := out.push (← Sys.arg i)
+  return out
+
 /-- Up to 48 bytes of data as hex, with the total length when there is more. -/
 def preview (data : ByteArray) : String :=
   if data.size == 0 then "(no data)"
@@ -85,11 +92,11 @@ def preview (data : ByteArray) : String :=
   else s!"{Hex.encode (data.extract 0 48)}… ({data.size} bytes)"
 
 def main : IO Unit := do
-  let argc ← Sys.argc
-  if argc < 3 then
+  let args ← args
+  if args.size < 3 then
     IO.print usage
     return
-  let path ← Sys.arg 2
+  let path := args[2]!
   if path == "--help" || path == "-h" then
     IO.print usage
     return
@@ -101,15 +108,16 @@ def main : IO Unit := do
   let mut budget : UInt64 := 200000
   let mut full := false
   let mut i := 3
-  while i < argc do
-    let a ← Sys.arg i
+  while i < args.size do
+    let a := args[i]!
     if a == "--full" then
       full := true
       i := i + 1
     else
-      if i + 1 >= argc then
+      if i + 1 >= args.size then
         fail s!"{a} needs a value"
-      let v ← Sys.arg (i + 1)
+        return
+      let v := args[i + 1]!
       if a == "--data" then
         if !(isHex v) then
           fail "--data expects hexadecimal bytes"
@@ -146,6 +154,7 @@ def main : IO Unit := do
     let f := split spec 61
     if f.size != 2 then
       fail s!"--program expects KEY=FILE, got '{spec}'"
+      return
     let bytes ← Sys.readFile f[1]! 0x1000000
     if bytes.size == 0 then
       fail s!"cannot read {f[1]!}"
@@ -171,6 +180,7 @@ def main : IO Unit := do
     else
       if f.size < 4 || f.size > 5 then
         fail s!"account '{spec}' should be KEY:OWNER:LAMPORTS:DATAHEX[:FLAGS]"
+        return
       if !(isHex f[3]!) then
         fail s!"account '{spec}': the data is not hexadecimal"
       let flags := if f.size == 5 then f[4]!.toUTF8 else ByteArray.empty
@@ -199,9 +209,11 @@ def main : IO Unit := do
   for line in st.logs do
     IO.println s!"log       {line}"
   for k in [0:metas.size] do
-    if !(Sbpf.isRepeat metas k) then
-      let was := before[metas[k]!.index]!
-      let now := st.accounts[metas[k]!.index]!
+    let j := metas[k]!.index
+    -- (an index is of an account, and a name was kept with each: tested so that it shows)
+    if !(Sbpf.isRepeat metas k) && j < before.size && j < st.accounts.size && k < names.size then
+      let was := before[j]!
+      let now := st.accounts[j]!
       if !now.executable then
         let changed := now.lamports != was.lamports || now.data != was.data || now.owner != was.owner
         IO.println s!"account   {Fmt.padRight names[k]! 12} lamports {Fmt.padLeft (Fmt.thousands now.lamports) 14}   data {if full then Hex.encode now.data else preview now.data}{if changed then "   (changed)" else ""}"
