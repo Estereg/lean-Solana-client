@@ -46,7 +46,8 @@ def rowFor (nodes : Nodes) (v : ByteArray) (origin : Nat) : Nodes × Nat :=
   if row != Nodes.notFound then (nodes, row)
   else if nodes.count < nodes.capacity then
     let count := nodes.count
-    (nodes.append v origin, count)
+    let next := nodes.append v origin
+    (next, if next.count > count then count else Nodes.notFound)
   else (nodes, Nodes.notFound)
 
 /-- Folds one verified record (`signature ++ data`) into the state. -/
