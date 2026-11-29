@@ -100,19 +100,21 @@ def combine (j : Mont.Num) (a : Point) (k : Mont.Num) (b : Point) : Point := Id.
 
 /-- A public key from its 33 bytes: 2 or 3 (which of the two `y`: the even or the odd), then `x`. -/
 def decode (key : ByteArray) : Option Point :=
-  if key.size != 33 || (key[0]! != 2 && key[0]! != 3) then none
-  else
-    let raw := Mont.ofBytes key 1 true
-    if Mont.atLeast raw p then none
+  if h : key.size = 33 then
+    if key[0]'(by omega) != 2 && key[0]'(by omega) != 3 then none
     else
-      let x := fp.enter raw
-      let rhs := fadd (fsub (fmul (fmul x x) x) (fmul three x)) curveB
-      -- the prime is 3 modulo 4: a square root, if there is one, is the (p + 1)/4-th power
-      let root := Mont.pow fp rhs #[0x00000000, 0x00000000, 0x40000000, 0x00000000, 0x00000000, 0x40000000, 0xC0000000, 0x3FFFFFFF]
-      if !(Mont.same (fmul root root) rhs) then none
+      let raw := Mont.ofBytes key 1 true
+      if Mont.atLeast raw p then none
       else
-        let odd := Mont.bit (fp.leave root) 0
-        some ⟨x, if odd == (key[0]! == 3) then root else Mont.subMod p Mont.zero root, fp.one⟩
+        let x := fp.enter raw
+        let rhs := fadd (fsub (fmul (fmul x x) x) (fmul three x)) curveB
+        -- the prime is 3 modulo 4: a square root, if there is one, is the (p + 1)/4-th power
+        let root := Mont.pow fp rhs #[0x00000000, 0x00000000, 0x40000000, 0x00000000, 0x00000000, 0x40000000, 0xC0000000, 0x3FFFFFFF]
+        if !(Mont.same (fmul root root) rhs) then none
+        else
+          let odd := Mont.bit (fp.leave root) 0
+          some ⟨x, if odd == (key[0]'(by omega) == 3) then root else Mont.subMod p Mont.zero root, fp.one⟩
+  else none
 
 /-- Is `(r, s)` in the range the program accepts: `r` from 1 to below the order, `s` from 1 to half the order? -/
 def inRange (signature : ByteArray) : Bool :=

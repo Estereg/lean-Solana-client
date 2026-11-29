@@ -230,48 +230,59 @@ def fromBytes (b : ByteArray) : Fe :=
    (w3 >>> 16) &&& mask26,
    (w3 >>> 42) &&& mask26⟩
 
-/-- The canonical 32-byte little-endian encoding (fully reduced modulo p). -/
-def toBytes (a : Fe) : ByteArray := Id.run do
-  -- strict carry chain: every limb below 2^26
-  let mut l : Array UInt64 := #[a.l0, a.l1, a.l2, a.l3, a.l4, a.l5, a.l6, a.l7, a.l8, a.l9]
-  for i in [0:9] do
-    l := l.set! (i + 1) (l[i + 1]! + (l[i]! >>> 26))
-    l := l.set! i (l[i]! &&& mask26)
-  -- bits 255 and up wrap around times 19
-  let top := l[9]! >>> 21
-  l := l.set! 0 (l[0]! + 19 * top)
-  l := l.set! 9 (l[9]! &&& 0x1fffff)
-  for i in [0:9] do
-    l := l.set! (i + 1) (l[i + 1]! + (l[i]! >>> 26))
-    l := l.set! i (l[i]! &&& mask26)
-  -- now the value is below 2p; q = 1 exactly when it is at least p
-  let mut q := (l[0]! + 19) >>> 26
-  for i in [1:9] do
-    q := (l[i]! + q) >>> 26
-  q := (l[9]! + q) >>> 21
-  l := l.set! 0 (l[0]! + 19 * q)
-  for i in [0:9] do
-    l := l.set! (i + 1) (l[i + 1]! + (l[i]! >>> 26))
-    l := l.set! i (l[i]! &&& mask26)
-  l := l.set! 9 (l[9]! &&& 0x1fffff)
-  -- pack 10 x 26 bits into four words
-  let w0 := l[0]! ||| (l[1]! <<< 26) ||| (l[2]! <<< 52)
-  let w1 := (l[2]! >>> 12) ||| (l[3]! <<< 14) ||| (l[4]! <<< 40)
-  let w2 := (l[4]! >>> 24) ||| (l[5]! <<< 2) ||| (l[6]! <<< 28) ||| (l[7]! <<< 54)
-  let w3 := (l[7]! >>> 10) ||| (l[8]! <<< 16) ||| (l[9]! <<< 42)
-  return Fast.push64 (Fast.push64 (Fast.push64 (Fast.push64 (ByteArray.emptyWithCapacity 32) w0) w1) w2) w3
+/-- One pass of carries from the lowest limb up: every limb but the top one below 2^26. -/
+def chain (a : Fe) : Fe :=
+  let l1 := a.l1 + (a.l0 >>> 26)
+  let l2 := a.l2 + (l1 >>> 26)
+  let l3 := a.l3 + (l2 >>> 26)
+  let l4 := a.l4 + (l3 >>> 26)
+  let l5 := a.l5 + (l4 >>> 26)
+  let l6 := a.l6 + (l5 >>> 26)
+  let l7 := a.l7 + (l6 >>> 26)
+  let l8 := a.l8 + (l7 >>> 26)
+  let l9 := a.l9 + (l8 >>> 26)
+  ⟨a.l0 &&& mask26, l1 &&& mask26, l2 &&& mask26, l3 &&& mask26, l4 &&& mask26, l5 &&& mask26, l6 &&& mask26, l7 &&& mask26, l8 &&& mask26, l9⟩
 
-def isZero (a : Fe) : Bool := Id.run do
-  let b := toBytes a
-  let mut acc : UInt8 := 0
-  for x in b do
-    acc := acc ||| x
-  return acc == 0
+/-- The same number fully reduced modulo p: each limb below 2^26, the top one below 2^21. -/
+def reduced (a : Fe) : Fe :=
+  let s := chain a
+  -- bits 255 and up wrap around times 19
+  let top := s.l9 >>> 21
+  let s := chain { s with l0 := s.l0 + 19 * top, l9 := s.l9 &&& 0x1fffff }
+  -- now the value is below 2p; q = 1 exactly when it is at least p
+  let q := (s.l0 + 19) >>> 26
+  let q := (s.l1 + q) >>> 26
+  let q := (s.l2 + q) >>> 26
+  let q := (s.l3 + q) >>> 26
+  let q := (s.l4 + q) >>> 26
+  let q := (s.l5 + q) >>> 26
+  let q := (s.l6 + q) >>> 26
+  let q := (s.l7 + q) >>> 26
+  let q := (s.l8 + q) >>> 26
+  let q := (s.l9 + q) >>> 21
+  let s := chain { s with l0 := s.l0 + 19 * q }
+  { s with l9 := s.l9 &&& 0x1fffff }
+
+/-- A reduced number as 32 little-endian bytes (ten times 26 bits, packed into four words), with `sign`
+as the top bit. -/
+def pack (a : Fe) (sign : UInt64) : ByteArray :=
+  let w0 := a.l0 ||| (a.l1 <<< 26) ||| (a.l2 <<< 52)
+  let w1 := (a.l2 >>> 12) ||| (a.l3 <<< 14) ||| (a.l4 <<< 40)
+  let w2 := (a.l4 >>> 24) ||| (a.l5 <<< 2) ||| (a.l6 <<< 28) ||| (a.l7 <<< 54)
+  let w3 := (a.l7 >>> 10) ||| (a.l8 <<< 16) ||| (a.l9 <<< 42) ||| (sign <<< 63)
+  Fast.push64 (Fast.push64 (Fast.push64 (Fast.push64 (ByteArray.emptyWithCapacity 32) w0) w1) w2) w3
+
+/-- The canonical 32-byte little-endian encoding (fully reduced modulo p). -/
+def toBytes (a : Fe) : ByteArray := pack (reduced a) 0
+
+def isZero (a : Fe) : Bool :=
+  let r := reduced a
+  r.l0 ||| r.l1 ||| r.l2 ||| r.l3 ||| r.l4 ||| r.l5 ||| r.l6 ||| r.l7 ||| r.l8 ||| r.l9 == 0
 
 def eq (a b : Fe) : Bool := isZero (sub a b)
 
 /-- "Negative" means the canonical encoding is odd (RFC 8032, section 5.1.2). -/
-def isNegative (a : Fe) : Bool := (toBytes a)[0]! &&& 1 == 1
+def isNegative (a : Fe) : Bool := (reduced a).l0 &&& 1 == 1
 
 end Fe
 
@@ -326,15 +337,12 @@ def encode (p : Point) : ByteArray :=
   let zi := Fe.invert p.z
   let x := Fe.mul p.x zi
   let y := Fe.mul p.y zi
-  let out := Fe.toBytes y
-  let sign : UInt8 := if Fe.isNegative x then 0x80 else 0
-  out.set! 31 (out[31]! ||| sign)
+  Fe.pack (Fe.reduced y) (if Fe.isNegative x then 1 else 0)
 
 /-- Decompression: recovers x from y by solving x^2 = (y^2 - 1) / (d y^2 + 1).
 Returns `none` when the bytes are not a point on the curve. -/
 def decode (b : ByteArray) : Option Point :=
-  if b.size != 32 then none
-  else
+  if h : b.size = 32 then
     let y := Fe.fromBytes b
     let yy := Fe.sq y
     let u := Fe.sub yy Fe.one
@@ -343,7 +351,7 @@ def decode (b : ByteArray) : Option Point :=
     let v7 := Fe.mul (Fe.sq v3) v
     let x := Fe.mul (Fe.mul u v3) (Fe.pow22523 (Fe.mul u v7))
     let vxx := Fe.mul v (Fe.sq x)
-    let wantNeg := b[31]! >>> 7 == 1
+    let wantNeg := b[31]'(by omega) >>> 7 == 1
     if Fe.eq vxx u then
       let x := if Fe.isNegative x != wantNeg then Fe.neg x else x
       some ⟨x, y, Fe.one, Fe.mul x y⟩
@@ -352,6 +360,7 @@ def decode (b : ByteArray) : Option Point :=
       let x := if Fe.isNegative x != wantNeg then Fe.neg x else x
       some ⟨x, y, Fe.one, Fe.mul x y⟩
     else none
+  else none
 
 /-- Is the number `a` (below p = 2²⁵⁵ − 19, as four 64-bit words, least significant first) a square of
 something other than zero? By the Jacobi symbol, which needs only halvings, subtractions and a look at
@@ -430,11 +439,12 @@ def isSmallOrder (p : Point) : Bool :=
 
 /-- Multiples 0P .. 15P, for 4-bit windowed scalar multiplication. -/
 def table (p : Point) : Array Point := Id.run do
-  let mut t : Array Point := Array.emptyWithCapacity 16
-  t := t.push identity
-  for i in [1:16] do
-    t := t.push (add t[i - 1]! p)
-  return t
+  let mut t : Vector Point 16 := Vector.replicate 16 identity
+  for h : i in [1:16] do
+    have : i < 16 := h.upper
+    have : i - 1 < 16 := by omega
+    t := t.set i (add t[i - 1] p)
+  return t.toArray
 
 end Point
 
@@ -512,33 +522,44 @@ def basePoint : Point :=
 
 def baseTable : Array Point := Point.table basePoint
 
+theorem below16 (x : UInt64) : (x &&& 15).toNat < 16 :=
+  Nat.lt_of_le_of_lt (by rw [UInt64.toNat_and]; exact Nat.and_le_right) (by decide)
+
 /-- The `i`-th 4-bit digit of a little-endian scalar. -/
 def nibble (s : ByteArray) (i : Nat) : Nat := ((Fast.byte s (i / 2) >>> (4 * (i % 2)).toUInt64) &&& 15).toNat
+
+theorem nibble_lt (s : ByteArray) (i : Nat) : nibble s i < 16 := below16 _
 
 /-- `[s]P + [k]Q` with one shared doubling chain (Straus' trick), given the
 window tables of P and Q. Scalars are 32 little-endian bytes. -/
 def doubleScalarMul (s : ByteArray) (tp : Array Point) (k : ByteArray) (tq : Array Point) : Point := Id.run do
   let mut r := Point.identity
-  for i in [0:64] do
-    let j := 63 - i
-    r := Point.dbl (Point.dbl (Point.dbl (Point.dbl r)))
-    let ns := nibble s j
-    let nk := nibble k j
-    if ns != 0 then
-      r := Point.add r tp[ns]!
-    if nk != 0 then
-      r := Point.add r tq[nk]!
+  if h : tp.size = 16 ∧ tq.size = 16 then
+    for i in [0:64] do
+      let j := 63 - i
+      r := Point.dbl (Point.dbl (Point.dbl (Point.dbl r)))
+      let ns := nibble s j
+      let nk := nibble k j
+      have : ns < tp.size := by have := nibble_lt s j; omega
+      have : nk < tq.size := by have := nibble_lt k j; omega
+      if ns != 0 then
+        r := Point.add r tp[ns]
+      if nk != 0 then
+        r := Point.add r tq[nk]
   return r
 
 /-- `[s]B` for the base point. -/
 def scalarMulBase (s : ByteArray) : Point := Id.run do
+  let t := baseTable
   let mut r := Point.identity
-  for i in [0:64] do
-    let j := 63 - i
-    r := Point.dbl (Point.dbl (Point.dbl (Point.dbl r)))
-    let ns := nibble s j
-    if ns != 0 then
-      r := Point.add r baseTable[ns]!
+  if h : t.size = 16 then
+    for i in [0:64] do
+      let j := 63 - i
+      r := Point.dbl (Point.dbl (Point.dbl (Point.dbl r)))
+      let ns := nibble s j
+      have : ns < t.size := by have := nibble_lt s j; omega
+      if ns != 0 then
+        r := Point.add r t[ns]
   return r
 
 -- ------------------------------------------------------------------ scalars
@@ -566,25 +587,28 @@ def scReduce (h : ByteArray) : ByteArray := Id.run do
   let mut r1 : UInt64 := 0
   let mut r2 : UInt64 := 0
   let mut r3 : UInt64 := 0
-  let nbits := h.size * 8
-  for i in [0:nbits] do
-    let bit := nbits - 1 - i
-    let b := ((h[bit / 8]! >>> (bit % 8).toUInt8) &&& 1).toUInt64
-    -- r := 2r + b   (r < L < 2^253, so this fits in 256 bits)
-    r3 := (r3 <<< 1) ||| (r2 >>> 63)
-    r2 := (r2 <<< 1) ||| (r1 >>> 63)
-    r1 := (r1 <<< 1) ||| (r0 >>> 63)
-    r0 := (r0 <<< 1) ||| b
-    if geL r0 r1 r2 r3 then
-      -- r := r - L, with borrows
-      let b0 : UInt64 := if r0 < l0 then 1 else 0
-      let t1 := r1 - l1
-      let b1 : UInt64 := if r1 < l1 || t1 < b0 then 1 else 0
-      let b2 : UInt64 := if r2 < b1 then 1 else 0
-      r0 := r0 - l0
-      r1 := t1 - b0
-      r2 := r2 - b1
-      r3 := r3 - l3 - b2
+  -- most significant bit first: the bytes from the last, each from its top bit
+  for hk : k in [0:h.size] do
+    have : k < h.size := hk.upper
+    have : h.size - 1 - k < h.size := by omega
+    let byte := h[h.size - 1 - k]
+    for j in [0:8] do
+      let b := ((byte >>> (7 - j).toUInt8) &&& 1).toUInt64
+      -- r := 2r + b   (r < L < 2^253, so this fits in 256 bits)
+      r3 := (r3 <<< 1) ||| (r2 >>> 63)
+      r2 := (r2 <<< 1) ||| (r1 >>> 63)
+      r1 := (r1 <<< 1) ||| (r0 >>> 63)
+      r0 := (r0 <<< 1) ||| b
+      if geL r0 r1 r2 r3 then
+        -- r := r - L, with borrows
+        let b0 : UInt64 := if r0 < l0 then 1 else 0
+        let t1 := r1 - l1
+        let b1 : UInt64 := if r1 < l1 || t1 < b0 then 1 else 0
+        let b2 : UInt64 := if r2 < b1 then 1 else 0
+        r0 := r0 - l0
+        r1 := t1 - b0
+        r2 := r2 - b1
+        r3 := r3 - l3 - b2
   return words r0 r1 r2 r3
 
 /-- A canonical scalar is one already reduced modulo L. -/
@@ -593,22 +617,31 @@ def scIsCanonical (s : ByteArray) : Bool :=
 
 /-- `(a * b + c) mod L` for 32-byte little-endian scalars. -/
 def scMulAdd (a b c : ByteArray) : ByteArray := Id.run do
-  if a.size < 32 || b.size < 32 || c.size < 32 then
+  if h : a.size ≥ 32 ∧ b.size ≥ 32 ∧ c.size ≥ 32 then
+    -- schoolbook product over bytes: column sums stay far below 2^64
+    let mut acc : Vector UInt64 65 := Vector.replicate 65 0
+    for hi : i in [0:32] do
+      have : i < 32 := hi.upper
+      for hj : j in [0:32] do
+        have : j < 32 := hj.upper
+        have : i + j < 65 := by omega
+        have : i < a.size := by omega
+        have : j < b.size := by omega
+        acc := acc.set (i + j) (acc[i + j] + a[i].toUInt64 * b[j].toUInt64)
+    for hi : i in [0:32] do
+      have : i < 65 := by have : i < 32 := hi.upper; omega
+      have : i < c.size := by have : i < 32 := hi.upper; omega
+      acc := acc.set i (acc[i] + c[i].toUInt64)
+    let mut out := ByteArray.emptyWithCapacity 64
+    let mut carry : UInt64 := 0
+    for hi : i in [0:64] do
+      have : i < 65 := by have : i < 64 := hi.upper; omega
+      let v := acc[i] + carry
+      out := out.push v.toUInt8
+      carry := v >>> 8
+    return scReduce out
+  else
     return ByteArray.empty
-  -- schoolbook product over bytes: column sums stay far below 2^64
-  let mut acc : Array UInt64 := Array.replicate 65 0
-  for i in [0:32] do
-    for j in [0:32] do
-      acc := acc.set! (i + j) (acc[i + j]! + a[i]!.toUInt64 * b[j]!.toUInt64)
-  for i in [0:32] do
-    acc := acc.set! i (acc[i]! + c[i]!.toUInt64)
-  let mut out := ByteArray.emptyWithCapacity 64
-  let mut carry : UInt64 := 0
-  for i in [0:64] do
-    let v := acc[i]! + carry
-    out := out.push v.toUInt8
-    carry := v >>> 8
-  return scReduce out
 
 def scZero : ByteArray := Hex.decode "0000000000000000000000000000000000000000000000000000000000000000"
 def scOne : ByteArray := Hex.decode "0100000000000000000000000000000000000000000000000000000000000000"

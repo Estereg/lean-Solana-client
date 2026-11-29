@@ -28,46 +28,50 @@ namespace Bls12381
 -- ------------------------------------------------- numbers modulo p (381 bits)
 
 /-- Six 64-bit words, least significant first. Numbers are kept in Montgomery form: multiplied by 2³⁸⁴. -/
-abbrev Fp := Array UInt64
+abbrev Fp := Vector UInt64 6
 
-def p : Fp := #[0xb9feffffffffaaab, 0x1eabfffeb153ffff, 0x6730d2a0f6b0f624, 0x64774b84f38512bf, 0x4b1ba7b6434bacd7, 0x1a0111ea397fe69a]
+def p : Fp := #v[0xb9feffffffffaaab, 0x1eabfffeb153ffff, 0x6730d2a0f6b0f624, 0x64774b84f38512bf, 0x4b1ba7b6434bacd7, 0x1a0111ea397fe69a]
 
-def zero : Fp := #[0, 0, 0, 0, 0, 0]
+def zero : Fp := #v[0, 0, 0, 0, 0, 0]
 
-def isZero (a : Fp) : Bool := a[0]! ||| a[1]! ||| a[2]! ||| a[3]! ||| a[4]! ||| a[5]! == 0
+def isZero (a : Fp) : Bool :=
+  a[0]'(by omega) ||| a[1]'(by omega) ||| a[2]'(by omega) ||| a[3]'(by omega) ||| a[4]'(by omega) ||| a[5]'(by omega) == 0
 
 def same (a b : Fp) : Bool := Id.run do
-  for i in [0:6] do
-    if a[i]! != b[i]! then
+  for h : i in [0:6] do
+    have : i < 6 := h.upper
+    if a[i] != b[i] then
       return false
   return true
 
 /-- `a ≥ b`. -/
-def atLeast (a b : Fp) : Bool := Id.run do
-  let mut i := 6
-  while i > 0 do
-    i := i - 1
-    if a[i]! != b[i]! then
-      return a[i]! > b[i]!
-  return true
+def atLeast (a b : Fp) : Bool :=
+  if a[5]'(by omega) != b[5]'(by omega) then a[5]'(by omega) > b[5]'(by omega)
+  else if a[4]'(by omega) != b[4]'(by omega) then a[4]'(by omega) > b[4]'(by omega)
+  else if a[3]'(by omega) != b[3]'(by omega) then a[3]'(by omega) > b[3]'(by omega)
+  else if a[2]'(by omega) != b[2]'(by omega) then a[2]'(by omega) > b[2]'(by omega)
+  else if a[1]'(by omega) != b[1]'(by omega) then a[1]'(by omega) > b[1]'(by omega)
+  else a[0]'(by omega) >= b[0]'(by omega)
 
 /-- `a − b`, for `a ≥ b`. -/
 def subRaw (a b : Fp) : Fp := Id.run do
   let mut out := zero
   let mut borrow : UInt64 := 0
-  for i in [0:6] do
-    out := out.set! i (a[i]! - b[i]! - borrow)
-    borrow := Fast.bit (a[i]! < b[i]! || (a[i]! == b[i]! && borrow == 1))
+  for h : i in [0:6] do
+    have : i < 6 := h.upper
+    out := out.set i (a[i] - b[i] - borrow)
+    borrow := Fast.bit (a[i] < b[i] || (a[i] == b[i] && borrow == 1))
   return out
 
 def fadd (a b : Fp) : Fp := Id.run do
   -- (p has three bits to spare in its top word: the sum cannot overflow)
   let mut out := zero
   let mut carry : UInt64 := 0
-  for i in [0:6] do
-    let s := a[i]! + b[i]!
-    out := out.set! i (s + carry)
-    carry := Fast.bit (s < a[i]! || s + carry < s)
+  for h : i in [0:6] do
+    have : i < 6 := h.upper
+    let s := a[i] + b[i]
+    out := out.set i (s + carry)
+    carry := Fast.bit (s < a[i] || s + carry < s)
   return if atLeast out p then subRaw out p else out
 
 def fsub (a b : Fp) : Fp := Id.run do
@@ -79,20 +83,21 @@ def fneg (a : Fp) : Fp := if isZero a then zero else subRaw p a
 /-- The Montgomery product: `x × y / 2³⁸⁴` modulo p. One round per word of `y`; a carry out of an
 addition is seen by the sum being smaller than what was added. -/
 def fmul (x y : Fp) : Fp := Id.run do
-  let x0 := x[0]!
-  let x1 := x[1]!
-  let x2 := x[2]!
-  let x3 := x[3]!
-  let x4 := x[4]!
-  let x5 := x[5]!
+  let x0 := x[0]'(by omega)
+  let x1 := x[1]'(by omega)
+  let x2 := x[2]'(by omega)
+  let x3 := x[3]'(by omega)
+  let x4 := x[4]'(by omega)
+  let x5 := x[5]'(by omega)
   let mut t0 : UInt64 := 0
   let mut t1 : UInt64 := 0
   let mut t2 : UInt64 := 0
   let mut t3 : UInt64 := 0
   let mut t4 : UInt64 := 0
   let mut t5 : UInt64 := 0
-  for i in [0:6] do
-    let b := y[i]!
+  for h : i in [0:6] do
+    have : i < 6 := h.upper
+    let b := y[i]
     -- add `x` times this word of `y`
     let l0 := x0 * b
     let s0 := t0 + l0
@@ -147,37 +152,37 @@ def fmul (x y : Fp) : Fp := Id.run do
     t3 := r4
     t4 := r5
     t5 := c5 + d5
-  let r : Fp := #[t0, t1, t2, t3, t4, t5]
+  let r : Fp := #v[t0, t1, t2, t3, t4, t5]
   return if atLeast r p then subRaw r p else r
 
 /-- A number below p, into Montgomery form and back. -/
 def enter (a : Fp) : Fp :=
-  fmul a #[0xf4df1f341c341746, 0x0a76e6a609d104f1, 0x8de5476c4c95b6d5, 0x67eb88a9939d83c0, 0x9a793e85b519952d, 0x11988fe592cae3aa]
-def leave (a : Fp) : Fp := fmul a #[1, 0, 0, 0, 0, 0]
+  fmul a #v[0xf4df1f341c341746, 0x0a76e6a609d104f1, 0x8de5476c4c95b6d5, 0x67eb88a9939d83c0, 0x9a793e85b519952d, 0x11988fe592cae3aa]
+def leave (a : Fp) : Fp := fmul a #v[1, 0, 0, 0, 0, 0]
 
 -- (These, and `number` and `coordinate` below, are inlined: where they are used, their result is then
 -- plainly six words.)
-@[inline] def small (n : UInt64) : Fp := enter #[n, 0, 0, 0, 0, 0]
+@[inline] def small (n : UInt64) : Fp := enter #v[n, 0, 0, 0, 0, 0]
 @[inline] def minus (n : UInt64) : Fp := fneg (small n)
 def one : Fp := small 1
 
-/-- `a` to the power `e` (an ordinary number, in words). -/
-def fpow (a : Fp) (e : Array UInt64) : Fp := Id.run do
+/-- `a` to the power `e` (an ordinary number of six words). -/
+def fpow (a e : Fp) : Fp := Id.run do
   let mut r := one
-  let mut i := 64 * e.size
-  while i > 0 do
-    i := i - 1
+  for k in [0:384] do
+    let i := 383 - k
+    have : i / 64 < 6 := by omega
     r := fmul r r
-    if (e[i / 64]! >>> (i % 64).toUInt64) &&& 1 == 1 then
+    if (e[i / 64] >>> (i % 64).toUInt64) &&& 1 == 1 then
       r := fmul r a
   return r
 
 /-- The inverse: the power `p − 2`. -/
-def finv (a : Fp) : Fp := fpow a (p.set! 0 (p[0]! - 2))
+def finv (a : Fp) : Fp := fpow a (p.set 0 (p[0]'(by omega) - 2) (by omega))
 
 /-- The power `(p + 1)/4`: since p is 3 modulo 4, a square root if there is one. -/
 def fsqrt (a : Fp) : Fp :=
-  fpow a #[0xee7fbfffffffeaab, 0x07aaffffac54ffff, 0xd9cc34a83dac3d89, 0xd91dd2e13ce144af, 0x92c6e9ed90d2eb35, 0x0680447a8e5ff9a6]
+  fpow a #v[0xee7fbfffffffeaab, 0x07aaffffac54ffff, 0xd9cc34a83dac3d89, 0xd91dd2e13ce144af, 0x92c6e9ed90d2eb35, 0x0680447a8e5ff9a6]
 
 /-- Is `r` a square root of `a`? -/
 def isRoot (r a : Fp) : Bool := same (fmul r r) a
@@ -190,17 +195,18 @@ def be64 (b : ByteArray) (o : Nat) : UInt64 := Id.run do
   return w
 
 /-- The 32 bytes at `o` as a number, most significant first (not in Montgomery form). -/
-@[inline] def number (b : ByteArray) (o : Nat) : Fp := #[be64 b (o + 24), be64 b (o + 16), be64 b (o + 8), be64 b o, 0, 0]
+@[inline] def number (b : ByteArray) (o : Nat) : Fp := #v[be64 b (o + 24), be64 b (o + 16), be64 b (o + 8), be64 b o, 0, 0]
 
 /-- The 48 bytes at `o` as a number, but for their top three bits (flags, where they are used). -/
 @[inline] def coordinate (b : ByteArray) (o : Nat) : Fp :=
-  #[be64 b (o + 40), be64 b (o + 32), be64 b (o + 24), be64 b (o + 16), be64 b (o + 8), be64 b o &&& 0x1FFFFFFFFFFFFFFF]
+  #v[be64 b (o + 40), be64 b (o + 32), be64 b (o + 24), be64 b (o + 16), be64 b (o + 8), be64 b o &&& 0x1FFFFFFFFFFFFFFF]
 
 def bytesOf (a : Fp) : ByteArray := Id.run do
   let v := leave a
   let mut out := ByteArray.emptyWithCapacity 48
   for i in [0:48] do
-    out := out.push (v[(47 - i) / 8]! >>> (8 * ((47 - i) % 8)).toUInt64).toUInt8
+    have : (47 - i) / 8 < 6 := by omega
+    out := out.push (v[(47 - i) / 8] >>> (8 * ((47 - i) % 8)).toUInt64).toUInt8
   return out
 
 /-- Is a number larger than its negative? -/
@@ -237,13 +243,13 @@ def timesXi (x : Fp2) : Fp2 := ⟨fsub x.a x.b, fadd x.a x.b⟩
 def inv (x : Fp2) : Fp2 :=
   let norm := finv (fadd (fmul x.a x.a) (fmul x.b x.b))
   ⟨fmul x.a norm, fneg (fmul x.b norm)⟩
-def pow (x : Fp2) (e : Array UInt64) : Fp2 := Id.run do
+def pow (x : Fp2) (e : Fp) : Fp2 := Id.run do
   let mut r := one
-  let mut i := 64 * e.size
-  while i > 0 do
-    i := i - 1
+  for k in [0:384] do
+    let i := 383 - k
+    have : i / 64 < 6 := by omega
     r := sqr r
-    if (e[i / 64]! >>> (i % 64).toUInt64) &&& 1 == 1 then
+    if (e[i / 64] >>> (i % 64).toUInt64) &&& 1 == 1 then
       r := mul r x
   return r
 
@@ -277,18 +283,20 @@ def sqrt (x : Fp2) : Option Fp2 := Id.run do
 def larger (y : Fp2) : Bool := if Bls12381.isZero y.b then isLarger y.a else isLarger y.b
 
 /-- Is a pair odd, as RFC 9380 counts it: by its first half, or by its second if the first is zero. -/
-def odd (v : Fp2) : Bool := (leave v.a)[0]! &&& 1 == 1 || (Bls12381.isZero v.a && (leave v.b)[0]! &&& 1 == 1)
+def odd (v : Fp2) : Bool := (leave v.a)[0]'(by omega) &&& 1 == 1 || (Bls12381.isZero v.a && (leave v.b)[0]'(by omega) &&& 1 == 1)
 end Fp2
 
 /-- `1 + u`: the twelve-fold field is built on a sixth root of it, `w`. -/
 def xi : Fp2 := ⟨one, one⟩
 
 /-- `w` to the power `p` is `w` times this: `(1 + u)` to the power `(p − 1)/6`. Its powers, 0 to 5. -/
-def gammas : Array Fp2 := Id.run do
-  let g := xi.pow #[0x49aa7ffffffff1c7, 0x051caaaa72e35555, 0xe688231ad3c82906, 0xe613e1eb7deb831f, 0x0c849bf3b5e1f223, 0x045582fc5eeaa66f]
-  let mut out : Array Fp2 := #[Fp2.one]
-  for i in [0:5] do
-    out := out.push (out[i]!.mul g)
+def gammas : Vector Fp2 6 := Id.run do
+  let g := xi.pow #v[0x49aa7ffffffff1c7, 0x051caaaa72e35555, 0xe688231ad3c82906, 0xe613e1eb7deb831f, 0x0c849bf3b5e1f223, 0x045582fc5eeaa66f]
+  let mut out : Vector Fp2 6 := Vector.replicate 6 Fp2.one
+  for h : i in [1:6] do
+    have : i < 6 := h.upper
+    have : i - 1 < 6 := by omega
+    out := out.set i (out[i - 1].mul g)
   return out
 
 -- ------------------------------------------------- points
@@ -337,12 +345,14 @@ def add (a b : Point) : Point :=
 /-- `k` times the point (`k` an ordinary number, in words). -/
 def scale (a : Point) (k : Array UInt64) : Point := Id.run do
   let mut r := infinity
-  let mut i := 64 * k.size
-  while i > 0 do
-    i := i - 1
-    r := r.double
-    if (k[i / 64]! >>> (i % 64).toUInt64) &&& 1 == 1 then
-      r := r.add a
+  for h : w in [0:k.size] do
+    have : w < k.size := h.upper
+    have : k.size - 1 - w < k.size := by omega
+    let word := k[k.size - 1 - w]
+    for b in [0:64] do
+      r := r.double
+      if (word >>> (63 - b).toUInt64) &&& 1 == 1 then
+        r := r.add a
   return r
 
 /-- The same point with `z = 1`. -/
@@ -365,8 +375,8 @@ def parameter : UInt64 := 0xd201000000010000
 /-- The point times the curve's parameter. -/
 def timesParameter (a : Point) : Point := (a.scale #[parameter]).neg
 
-def psiX : Fp2 := (gammas[2]!).inv
-def psiY : Fp2 := (gammas[3]!).inv
+def psiX : Fp2 := (gammas[2]'(by omega)).inv
+def psiY : Fp2 := (gammas[3]'(by omega)).inv
 
 /-- A map of the twisted curve to itself that multiplies the points of the group by `p`. -/
 def psi (a : Point) : Point := ⟨a.x.conj.mul psiX, a.y.conj.mul psiY, a.z.conj⟩
@@ -401,18 +411,19 @@ def ofBytes (b : ByteArray) : Option Point := Id.run do
 
 /-- The compressed form. -/
 def toBytes (a : Point) (twisted : Bool) : ByteArray :=
-  if a.isInfinity then (Fast.zeroed (if twisted then 96 else 48) 0).set! 0 0xC0
+  if a.isInfinity then Fast.pushZeros (ByteArray.empty.push 0xC0) (if twisted then 95 else 47)
   else
     let q := a.affine
     let b := if twisted then bytesOf q.x.b ++ bytesOf q.x.a else bytesOf q.x.a
-    b.set! 0 (b[0]! ||| (if q.y.larger then 0xA0 else 0x80))
+    if h : b.size > 0 then b.set 0 (b[0]'(by omega) ||| (if q.y.larger then 0xA0 else 0x80)) else b
 /-- A point of the twisted curve written in full, 192 bytes: x, then y, each most significant byte
 first and second half first, with the flag for the point at infinity on top. It must be on the curve
 and in the group. -/
 def ofWide (b : ByteArray) : Option Point := Id.run do
-  if b.size != 192 || b[0]! &&& 0xA0 != 0 then
+  let flags := Fast.byte b 0
+  if b.size != 192 || flags &&& 0xA0 != 0 then
     return none
-  if b[0]! &&& 0x40 != 0 then
+  if flags &&& 0x40 != 0 then
     return some infinity
   let x1 := coordinate b 0
   let x0 := coordinate b 48
@@ -427,36 +438,46 @@ def ofWide (b : ByteArray) : Option Point := Id.run do
   return if y.sqr.same ((x.sqr.mul x).add ⟨four, four⟩) && point.inGroup then some point else none
 
 def toWide (a : Point) : ByteArray :=
-  if a.isInfinity then (Fast.zeroed 192 192).set! 0 0x40
+  if a.isInfinity then Fast.pushZeros ((ByteArray.emptyWithCapacity 192).push 0x40) 191
   else
     let q := a.affine
     bytesOf q.x.b ++ bytesOf q.x.a ++ bytesOf q.y.b ++ bytesOf q.y.a
 
 end Point
 
-/-- The order of both groups: a point of either, times this, is nothing. -/
-def order : Array UInt64 := #[0xffffffff00000001, 0x53bda402fffe5bfe, 0x3339d80809a1d805, 0x73eda753299d7d48]
+/-- The order of both groups: a point of either, times this, is nothing. Four words, least significant first. -/
+def orderWords : Vector UInt64 4 := #v[0xffffffff00000001, 0x53bda402fffe5bfe, 0x3339d80809a1d805, 0x73eda753299d7d48]
+def order : Array UInt64 := orderWords.toArray
 
 /-- The number written in `bytes`, most significant first, modulo the groups' order: four words, least significant first. -/
 def scalarOf (bytes : ByteArray) : Array UInt64 := Id.run do
-  let mut a : Array UInt64 := Array.replicate 4 0
-  for i in [0:8 * bytes.size] do
+  let n := orderWords
+  let mut a : Vector UInt64 4 := Vector.replicate 4 0
+  for h : i in [0:8 * bytes.size] do
+    have : i < 8 * bytes.size := h.upper
+    have : i / 8 < bytes.size := by omega
     -- twice it, plus the next bit; less the order if it has reached it (it stays below twice the order, which fits)
-    let bit := ((bytes[i / 8]! >>> (7 - i % 8).toUInt8) &&& 1).toUInt64
-    a := #[(a[0]! <<< 1) ||| bit, (a[1]! <<< 1) ||| (a[0]! >>> 63), (a[2]! <<< 1) ||| (a[1]! >>> 63), (a[3]! <<< 1) ||| (a[2]! >>> 63)]
+    let bit := ((bytes[i / 8] >>> (7 - i % 8).toUInt8) &&& 1).toUInt64
+    let a0 := a[0]'(by omega)
+    let a1 := a[1]'(by omega)
+    let a2 := a[2]'(by omega)
+    a := #v[(a0 <<< 1) ||| bit, (a1 <<< 1) ||| (a0 >>> 63), (a2 <<< 1) ||| (a1 >>> 63), (a[3]'(by omega) <<< 1) ||| (a2 >>> 63)]
     let mut reached := true
     for k in [0:4] do
-      if a[3 - k]! != order[3 - k]! then
-        reached := a[3 - k]! > order[3 - k]!
+      let j := 3 - k
+      have : j < 4 := by omega
+      if a[j] != n[j] then
+        reached := a[j] > n[j]
         break
     if reached then
       let mut borrow : UInt64 := 0
-      let mut out : Array UInt64 := Array.emptyWithCapacity 4
-      for k in [0:4] do
-        out := out.push (a[k]! - order[k]! - borrow)
-        borrow := if a[k]! < order[k]! || (a[k]! == order[k]! && borrow == 1) then 1 else 0
+      let mut out := a
+      for h : k in [0:4] do
+        have : k < 4 := h.upper
+        out := out.set k (a[k] - n[k] - borrow)
+        borrow := if a[k] < n[k] || (a[k] == n[k] && borrow == 1) then 1 else 0
       a := out
-  return a
+  return a.toArray
 
 /-- The generator of the plain curve's group. -/
 def generator : Point :=
@@ -482,15 +503,15 @@ def expand (message domain : ByteArray) : ByteArray := Id.run do
 
 /-- The 64 bytes at `o` as a number modulo p. -/
 def reduced (b : ByteArray) (o : Nat) : Fp :=
-  fadd (fmul (enter (number b o)) (enter #[0, 0, 0, 0, 1, 0])) (enter (number b (o + 32)))
+  fadd (fmul (enter (number b o)) (enter #v[0, 0, 0, 0, 1, 0])) (enter (number b (o + 32)))
 
 /-- A polynomial at `x`: coefficients from the constant up. -/
 def polynomial (coefficients : Array Fp2) (x : Fp2) : Fp2 := Id.run do
   let mut r := Fp2.zero
-  let mut i := coefficients.size
-  while i > 0 do
-    i := i - 1
-    r := (r.mul x).add coefficients[i]!
+  for h : k in [0:coefficients.size] do
+    have : k < coefficients.size := h.upper
+    have : coefficients.size - 1 - k < coefficients.size := by omega
+    r := (r.mul x).add coefficients[coefficients.size - 1 - k]
   return r
 
 /-- A point of the twisted curve from a pair of numbers. The simplified SWU map finds a point of
@@ -532,49 +553,50 @@ def hashToCurve (message domain : ByteArray) : Point :=
 
 -- ------------------------------------------------- twelve numbers: polynomials in w over pairs, w⁶ = 1 + u
 
-/-- Six coefficients, of 1 to w⁵. An operation that reads them by their place first asks that all six
-are there (they always are): then no read can fall outside. -/
-abbrev Fp12 := Array Fp2
+/-- Six coefficients, of 1 to w⁵. -/
+abbrev Fp12 := Vector Fp2 6
 
-def one12 : Fp12 := #[Fp2.one, Fp2.zero, Fp2.zero, Fp2.zero, Fp2.zero, Fp2.zero]
+def one12 : Fp12 := #v[Fp2.one, Fp2.zero, Fp2.zero, Fp2.zero, Fp2.zero, Fp2.zero]
 
 /-- Eleven coefficients brought down to six. -/
-def reduce (r : Array Fp2) : Fp12 := Id.run do
-  let mut out : Fp12 := Array.emptyWithCapacity 6
-  for i in [0:5] do
-    out := out.push (r[i]!.add r[i + 6]!.timesXi)
-  return out.push r[5]!
+def reduce (r : Vector Fp2 11) : Fp12 :=
+  #v[(r[0]'(by omega)).add (r[6]'(by omega)).timesXi, (r[1]'(by omega)).add (r[7]'(by omega)).timesXi,
+    (r[2]'(by omega)).add (r[8]'(by omega)).timesXi, (r[3]'(by omega)).add (r[9]'(by omega)).timesXi,
+    (r[4]'(by omega)).add (r[10]'(by omega)).timesXi, r[5]'(by omega)]
 
 def mul12 (x y : Fp12) : Fp12 := Id.run do
-  if x.size < 6 || y.size < 6 then
-    return one12
-  let mut r : Array Fp2 := Array.replicate 11 Fp2.zero
-  for i in [0:6] do
-    for j in [0:6] do
-      if !y[j]!.isZero then
-        r := r.set! (i + j) (r[i + j]!.add (x[i]!.mul y[j]!))
+  let mut r : Vector Fp2 11 := Vector.replicate 11 Fp2.zero
+  for hi : i in [0:6] do
+    have : i < 6 := hi.upper
+    for hj : j in [0:6] do
+      have : j < 6 := hj.upper
+      have : i + j < 11 := by omega
+      if !y[j].isZero then
+        r := r.set (i + j) (r[i + j].add (x[i].mul y[j]))
   return reduce r
 
 def sqr12 (x : Fp12) : Fp12 := Id.run do
-  if x.size < 6 then
-    return one12
-  let mut r : Array Fp2 := Array.replicate 11 Fp2.zero
-  for i in [0:6] do
-    r := r.set! (2 * i) (r[2 * i]!.add x[i]!.sqr)
-    for j in [i + 1:6] do
-      r := r.set! (i + j) (r[i + j]!.add (x[i]!.mul x[j]!).twice)
+  let mut r : Vector Fp2 11 := Vector.replicate 11 Fp2.zero
+  for hi : i in [0:6] do
+    have : i < 6 := hi.upper
+    have : 2 * i < 11 := by omega
+    r := r.set (2 * i) (r[2 * i].add x[i].sqr)
+    for hj : j in [i + 1:6] do
+      have : j < 6 := hj.upper
+      have : i + j < 11 := by omega
+      r := r.set (i + j) (r[i + j].add (x[i].mul x[j]).twice)
   return reduce r
 
 /-- The power `p⁶`, which for the numbers a pairing ends in is the inverse. -/
-def conj12 (x : Fp12) : Fp12 := if x.size < 6 then one12 else #[x[0]!, x[1]!.neg, x[2]!, x[3]!.neg, x[4]!, x[5]!.neg]
+def conj12 (x : Fp12) : Fp12 :=
+  #v[x[0]'(by omega), (x[1]'(by omega)).neg, x[2]'(by omega), (x[3]'(by omega)).neg, x[4]'(by omega), (x[5]'(by omega)).neg]
 
 /-- The power `p`. -/
 def frobenius (x : Fp12) : Fp12 := Id.run do
-  if x.size < 6 then
-    return one12
-  let mut out : Fp12 := Array.emptyWithCapacity 6
-  for i in [0:6] do
-    out := out.push (x[i]!.conj.mul gammas[i]!)
+  let mut out := x
+  for h : i in [0:6] do
+    have : i < 6 := h.upper
+    out := out.set i (out[i].conj.mul gammas[i])
   return out
 
 /-- The inverse: `x` times its conjugate has only even powers of `w`, and such a number times its
@@ -583,19 +605,19 @@ def inv12 (x : Fp12) : Fp12 := Id.run do
   let n := mul12 x (conj12 x)
   let n2 := frobenius (frobenius n)
   let rest := mul12 n2 (frobenius (frobenius n2))
-  let norm := ((mul12 n rest)[0]!).inv
-  let mut out : Fp12 := Array.emptyWithCapacity 6
-  for c in mul12 (conj12 x) rest do
-    out := out.push (c.mul norm)
+  let norm := ((mul12 n rest)[0]'(by omega)).inv
+  let mut out := mul12 (conj12 x) rest
+  for h : i in [0:6] do
+    have : i < 6 := h.upper
+    out := out.set i (out[i].mul norm)
   return out
 
 def isOne12 (x : Fp12) : Bool := Id.run do
-  if x.size < 6 then
-    return false
-  for i in [1:6] do
-    if !x[i]!.isZero then
+  for h : i in [1:6] do
+    have : i < 6 := h.upper
+    if !x[i].isZero then
       return false
-  return x[0]!.same Fp2.one
+  return (x[0]'(by omega)).same Fp2.one
 
 -- ------------------------------------------------- the pairing
 
@@ -604,7 +626,7 @@ def isOne12 (x : Fp12) : Bool := Id.run do
 -- by w³, is `(slope·x' − y') − slope·x·w² + y·w³`: three coefficients. Factors that lie in a smaller
 -- field (w³ here, denominators below) do not matter: the final power sends them to one.
 
-def line (c0 c2 c3 : Fp2) : Fp12 := #[c0, Fp2.zero, c2, c3, Fp2.zero, Fp2.zero]
+def line (c0 c2 c3 : Fp2) : Fp12 := #v[c0, Fp2.zero, c2, c3, Fp2.zero, Fp2.zero]
 
 /-- The tangent at `t`, taken at `(x, y)`. -/
 def tangent (t : Point) (x y : Fp) : Fp12 :=
@@ -621,22 +643,27 @@ def chord (t q : Point) (x y : Fp) : Fp12 :=
 
 /-- Miller's loop for several pairs at once: plain points and twisted points, all with `z = 1`. -/
 def miller (plain twisted : Array Point) : Fp12 := Id.run do
-  if twisted.size < plain.size then
+  if h : plain.size ≤ twisted.size then
+    let mut f := one12
+    let mut ts : Vector Point twisted.size := ⟨twisted, rfl⟩
+    let mut i := 63
+    while i > 0 do
+      i := i - 1
+      f := sqr12 f
+      for hk : k in [0:plain.size] do
+        have : k < plain.size := hk.upper
+        have : k < twisted.size := by omega
+        f := mul12 f (tangent ts[k] plain[k].x.a plain[k].y.a)
+        ts := ts.set k ts[k].double
+      if (Point.parameter >>> i.toUInt64) &&& 1 == 1 then
+        for hk : k in [0:plain.size] do
+          have : k < plain.size := hk.upper
+          have : k < twisted.size := by omega
+          f := mul12 f (chord ts[k] twisted[k] plain[k].x.a plain[k].y.a)
+          ts := ts.set k (ts[k].add twisted[k])
+    return f
+  else
     return one12
-  let mut f := one12
-  let mut ts := twisted
-  let mut i := 63
-  while i > 0 do
-    i := i - 1
-    f := sqr12 f
-    for k in [0:plain.size] do
-      f := mul12 f (tangent ts[k]! plain[k]!.x.a plain[k]!.y.a)
-      ts := ts.set! k ts[k]!.double
-    if (Point.parameter >>> i.toUInt64) &&& 1 == 1 then
-      for k in [0:plain.size] do
-        f := mul12 f (chord ts[k]! twisted[k]! plain[k]!.x.a plain[k]!.y.a)
-        ts := ts.set! k (ts[k]!.add twisted[k]!)
-  return f
 
 /-- The square of `a + b·s`, where `s = w³` (so `s²` is `1 + u`): its two halves. -/
 def sqr4 (a b : Fp2) : Fp2 × Fp2 :=
@@ -647,14 +674,18 @@ def sqr4 (a b : Fp2) : Fp2 × Fp2 :=
 /-- The square of a number whose conjugate is its inverse, as the numbers a pairing ends in are
 (Granger and Scott): written `a + b·w + c·w²` with `a`, `b`, `c` of the form above, it is
 `(3a² − 2ā) + (3s·c² + 2b̄)·w + (3b² − 2c̄)·w²`, the bar changing the sign of `s`. -/
-def sqrUnitary (x : Fp12) : Fp12 := Id.run do
-  if x.size < 6 then
-    return one12
-  let (a0, a1) := sqr4 x[0]! x[3]!
-  let (b0, b1) := sqr4 x[1]! x[4]!
-  let (c0, c1) := sqr4 x[2]! x[5]!
-  return #[a0.thrice.sub x[0]!.twice, c1.timesXi.thrice.add x[1]!.twice, b0.thrice.sub x[2]!.twice,
-    a1.thrice.add x[3]!.twice, c0.thrice.sub x[4]!.twice, b1.thrice.add x[5]!.twice]
+def sqrUnitary (x : Fp12) : Fp12 :=
+  let x0 := x[0]'(by omega)
+  let x1 := x[1]'(by omega)
+  let x2 := x[2]'(by omega)
+  let x3 := x[3]'(by omega)
+  let x4 := x[4]'(by omega)
+  let x5 := x[5]'(by omega)
+  let (a0, a1) := sqr4 x0 x3
+  let (b0, b1) := sqr4 x1 x4
+  let (c0, c1) := sqr4 x2 x5
+  #v[a0.thrice.sub x0.twice, c1.timesXi.thrice.add x1.twice, b0.thrice.sub x2.twice,
+    a1.thrice.add x3.twice, c0.thrice.sub x4.twice, b1.thrice.add x5.twice]
 
 /-- The power minus the parameter, of a number whose conjugate is its inverse. -/
 def powParameter (x : Fp12) : Fp12 := Id.run do
@@ -680,16 +711,19 @@ def finalPower (f : Fp12) : Fp12 :=
 
 /-- Do the pairings of each plain point with its twisted point multiply to one? None may be the point at infinity. -/
 def pairingsCancel (plain twisted : Array Point) : Bool := Id.run do
-  if twisted.size < plain.size then
+  if h : plain.size ≤ twisted.size then
+    let mut ps : Array Point := Array.emptyWithCapacity plain.size
+    let mut qs : Array Point := Array.emptyWithCapacity plain.size
+    for hk : k in [0:plain.size] do
+      have : k < plain.size := hk.upper
+      have : k < twisted.size := by omega
+      if plain[k].isInfinity || twisted[k].isInfinity then
+        return false
+      ps := ps.push plain[k].affine
+      qs := qs.push twisted[k].affine
+    return isOne12 (finalPower (miller ps qs))
+  else
     return false
-  let mut ps : Array Point := Array.emptyWithCapacity plain.size
-  let mut qs : Array Point := Array.emptyWithCapacity plain.size
-  for k in [0:plain.size] do
-    if plain[k]!.isInfinity || twisted[k]!.isInfinity then
-      return false
-    ps := ps.push plain[k]!.affine
-    qs := qs.push twisted[k]!.affine
-  return isOne12 (finalPower (miller ps qs))
 
 /-- Is `signature` the signature of `message` by `key` (or the sum of signatures by the keys that sum to `key`)? -/
 def verify (key : Point) (message domain : ByteArray) (signature : Point) : Bool :=

@@ -16,41 +16,43 @@ def a24 : Fe := Fe.fromBytes (Hex.decode "41db0100000000000000000000000000000000
 
 /-- `secret` (32 bytes, clamped as the RFC says) times the point whose coordinate is `point`. -/
 def multiply (secret point : ByteArray) : ByteArray := Id.run do
-  if secret.size < 32 then
-    return ByteArray.empty
-  let k := (secret.set! 0 (secret[0]! &&& 248)).set! 31 ((secret[31]! &&& 127) ||| 64)
-  let x1 := Fe.fromBytes point
-  let mut x2 := Fe.one
-  let mut z2 := Fe.zero
-  let mut x3 := x1
-  let mut z3 := Fe.one
-  let mut swapped := false
-  for i in [0:255] do
-    let t := 254 - i
-    let bit := (k[t / 8]! >>> (t % 8).toUInt8) &&& 1 == 1
-    if bit != swapped then
-      let x := x2
+  if h : secret.size ≥ 32 then
+    let x1 := Fe.fromBytes point
+    let mut x2 := Fe.one
+    let mut z2 := Fe.zero
+    let mut x3 := x1
+    let mut z3 := Fe.one
+    let mut swapped := false
+    for i in [0:255] do
+      let t := 254 - i
+      have : t / 8 < secret.size := by omega
+      -- the secret clamped: bit 254 set, bits 0 to 2 clear (and bit 255, which is not read)
+      let bit := t == 254 || (t >= 3 && (secret[t / 8] >>> (t % 8).toUInt8) &&& 1 == 1)
+      if bit != swapped then
+        let x := x2
+        x2 := x3
+        x3 := x
+        let z := z2
+        z2 := z3
+        z3 := z
+      swapped := bit
+      let a := Fe.add x2 z2
+      let aa := Fe.sq a
+      let b := Fe.sub x2 z2
+      let bb := Fe.sq b
+      let e := Fe.sub aa bb
+      let da := Fe.mul (Fe.sub x3 z3) a
+      let cb := Fe.mul (Fe.add x3 z3) b
+      x3 := Fe.sq (Fe.add da cb)
+      z3 := Fe.mul x1 (Fe.sq (Fe.sub da cb))
+      x2 := Fe.mul aa bb
+      z2 := Fe.mul e (Fe.add aa (Fe.mul a24 e))
+    if swapped then
       x2 := x3
-      x3 := x
-      let z := z2
       z2 := z3
-      z3 := z
-    swapped := bit
-    let a := Fe.add x2 z2
-    let aa := Fe.sq a
-    let b := Fe.sub x2 z2
-    let bb := Fe.sq b
-    let e := Fe.sub aa bb
-    let da := Fe.mul (Fe.sub x3 z3) a
-    let cb := Fe.mul (Fe.add x3 z3) b
-    x3 := Fe.sq (Fe.add da cb)
-    z3 := Fe.mul x1 (Fe.sq (Fe.sub da cb))
-    x2 := Fe.mul aa bb
-    z2 := Fe.mul e (Fe.add aa (Fe.mul a24 e))
-  if swapped then
-    x2 := x3
-    z2 := z3
-  return Fe.toBytes (Fe.mul x2 (Fe.invert z2))
+    return Fe.toBytes (Fe.mul x2 (Fe.invert z2))
+  else
+    return ByteArray.empty
 
 /-- What is sent to the other side: `secret` times the base point, whose coordinate is 9. -/
 def public_ (secret : ByteArray) : ByteArray :=
