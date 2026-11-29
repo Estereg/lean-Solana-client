@@ -122,16 +122,24 @@ def State.about (st : State) (slot : UInt64) : Slot := Id.run do
 
 /-- Puts a slot's record in, keeping the records in order of slot. -/
 def State.put (st : State) (r : Slot) : State := Id.run do
-  let mut slots := st.slots
-  for k in [0:slots.size] do
-    if slots[k]!.slot == r.slot then
-      return { st with slots := slots.set! k r }
+  let slots := st.slots
+  for h : k in [0:slots.size] do
+    have : k < slots.size := h.upper
+    if slots[k].slot == r.slot then
+      return { st with slots := slots.set k r }
+  let mut out := slots.push r
   let mut k := slots.size
-  slots := slots.push r
-  while k > 0 && slots[k - 1]!.slot > r.slot do
-    slots := (slots.set! k slots[k - 1]!).set! (k - 1) r
-    k := k - 1
-  return { st with slots := slots }
+  repeat
+    if h : 0 < k ∧ k < out.size then
+      let before := out[k - 1]'(by omega)
+      if before.slot > r.slot then
+        out := (out.set k before h.right).set (k - 1) r (by rw [Array.size_set]; omega)
+        k := k - 1
+      else
+        break
+    else
+      break
+  return { st with slots := out }
 
 /-- Notes something to do. A vote in a slot before `since` is not sent: what was voted there
 before a restart is not known, so the slot is walked through in silence. -/
@@ -180,8 +188,11 @@ def State.parentReady (st0 : State) (slot : UInt64) (parent : Block) (now : UInt
     st := st.put { r with ready := r.ready.push parent }
   st := st.tryWaiting
   let mut running := false
-  for k in [0:st.timers.size / 3] do
-    if st.timers[3 * k]! == slot then
+  let timers0 := st.timers
+  for h : k in [0:timers0.size / 3] do
+    have : k < timers0.size / 3 := h.upper
+    have : 3 * k < timers0.size := by omega
+    if timers0[3 * k] == slot then
       running := true
   if !running then
     let mut timers := st.timers
@@ -208,9 +219,12 @@ def State.tryRoot (st : State) : State := Id.run do
     if b.slot > best.slot then
       final := final.push b
   let mut timers : Array UInt64 := Array.emptyWithCapacity st.timers.size
-  for k in [0:st.timers.size / 3] do
-    if st.timers[3 * k + 1]! > best.slot then
-      timers := ((timers.push st.timers[3 * k]!).push st.timers[3 * k + 1]!).push st.timers[3 * k + 2]!
+  let t := st.timers
+  for h : k in [0:t.size / 3] do
+    have : k < t.size / 3 := h.upper
+    have : 3 * k + 2 < t.size := by omega
+    if t[3 * k + 1] > best.slot then
+      timers := ((timers.push t[3 * k]).push t[3 * k + 1]).push t[3 * k + 2]
   return ({ st with root := best.slot, slots := slots, final := final, timers := timers }).does 20 best.slot best.id
 
 /-- After block `b` was executed or learnt to be final. If this validator joined mid-way, so that
@@ -302,11 +316,14 @@ def State.tick (st0 : State) (now : UInt64) : State := Id.run do
   let mut st := st0
   let mut later : Array UInt64 := Array.emptyWithCapacity st.timers.size
   let mut due : Array UInt64 := Array.emptyWithCapacity 4
-  for k in [0:st.timers.size / 3] do
-    if st.timers[3 * k + 2]! <= now then
-      due := due.push st.timers[3 * k + 1]!
+  let t := st.timers
+  for h : k in [0:t.size / 3] do
+    have : k < t.size / 3 := h.upper
+    have : 3 * k + 2 < t.size := by omega
+    if t[3 * k + 2] <= now then
+      due := due.push t[3 * k + 1]
     else
-      later := ((later.push st.timers[3 * k]!).push st.timers[3 * k + 1]!).push st.timers[3 * k + 2]!
+      later := ((later.push t[3 * k]).push t[3 * k + 1]).push t[3 * k + 2]
   st := { st with timers := later }
   for slot in due do
     if slot > st.root && !(st.about slot).any then
@@ -337,12 +354,14 @@ def State.recall (st0 : State) (record : ByteArray) : State := Id.run do
   if record.size < 8 then
     return st0
   let mut st := { st0 with since := Wire.u64 record 0 }
-  for k in [0:(record.size - 8) / 41] do
+  for h : k in [0:(record.size - 8) / 41] do
+    have : k < (record.size - 8) / 41 := h.upper
+    have : 8 + 41 * k + 41 ≤ record.size := by omega
     let o := 8 + 41 * k
     let slot := Wire.u64 record o
     if slot >= st.root then
       let r := st.about slot
-      let bits := record[o + 8]!
+      let bits := record[8 + 41 * k + 8]'(by omega)
       let voted := if bits &&& 1 != 0 then record.extract (o + 9) (o + 41) else r.voted
       st := st.put { r with voted := voted, skipped := r.skipped || bits &&& 2 != 0, over := r.over || bits &&& 4 != 0 }
   return st

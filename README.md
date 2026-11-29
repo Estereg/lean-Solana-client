@@ -54,7 +54,7 @@ All of it — SHA-256, SHA-512, Ed25519, the bloom filters, the wire formats, th
 
 It **executes the chain**: from a snapshot of mainnet it runs block after block and arrives at the bank hashes their leaders signed, tens of thousands in a row, through the turn of an epoch (see [Replay](#replay) and [Execute the chain](#execute-the-chain)); it **verifies real blocks** and follows the chain (see [Verify blocks](#verify-blocks)), **loads the chain's state** from a snapshot, checking every account (see [Hold the state](#hold-the-state)), **runs on-chain programs** locally with `leansol run`, and applies whole signed **transactions** with `leansol tx`: see [Run on-chain programs](#run-on-chain-programs).
 
-**What it is not, yet:** a validator that votes. It executes and verifies; it does not vote or produce blocks. See [Limits and roadmap](#limits-and-roadmap) for exactly where the line is.
+**What it is not, yet:** a validator that votes. It executes and verifies; its voting side (`leansol vote`, see [Speak to validators](#speak-to-validators)) runs in shadow, saying what it would vote, until its vote account has stake; it does not produce blocks. See [Limits and roadmap](#limits-and-roadmap) for exactly where the line is.
 
 ## Quick start
 
@@ -512,7 +512,17 @@ The accepting side (`leansol quic --listen PORT`) has been run against the libra
 
 **When to vote.** [`lib/Solana/Voter.lean`](lib/Solana/Voter.lean) is the rules as a value that takes events and says what to do: a block that was executed and found valid, a certificate that was checked, or the time goes in; votes to send, a new root, or a block to fetch come out. Slots come in windows of four. The first block of a window is voted for only if its slot and parent are *ready* as a pair (the parent certified, every slot between certified skipped); a later block only if it is built on the slot before and this validator voted for that very parent; a slot not voted in by its deadline is skipped along with the rest of its window; a slot is voted final only on a certificate for the very block voted for, and never after a skip there. That is the least of Alpenglow's rules that votes usefully and cannot contradict itself: certificates are taken from others (every validator sends on each one it learns of), and the weaker second votes are not cast. The votes of the slots since the root are a record of 41 bytes a slot, to be on disk before a vote leaves; put back after a restart, nothing recorded is voted otherwise, and no vote is sent in a slot from before the record. [`tests/voter.lean`](tests/voter.lean) walks it through small histories: a window that goes well, late slots, a leader's two versions of a block, certificates in either order, restarts with the record, with a stale one, and with none.
 
-**Limits.** Connections are not yet kept alive from this side, and loss is handled only during the handshake (datagrams are not sent again by design). The rules are not yet joined to the node: no vote is sent. For that the node must execute blocks before they are final, see [Limits and roadmap](#limits-and-roadmap).
+**Voting.** `leansol vote` joins the rules to the network ([`client/RunVote.lean`](client/RunVote.lean); what it decides, apart from sockets and files, is in [`lib/Solana/VoteService.lean`](lib/Solana/VoteService.lean)). The executor reports to it, in datagrams to 127.0.0.1, each block it has executed and whether it is valid, each block it has proven final, and each epoch's validators once it has written them down. It exchanges votes with the validators of the root's epoch (and of the next in its last 30,000 slots, of the one before in its first 8): to each, at the vote address gossip gives, one connection that only sends, kept alive every 2 seconds and opened again within a second whenever it closes; from each, connections to its own vote port, where a vote counts as the validator's whose identity the handshake proved, and anyone else is turned away with NOT_ADMITTED. Each vote goes into the record, and the disk is made to hold it (fsync), before it is signed; then it goes to every peer once, and so does each certificate the first time it is seen, at most 50 a second, which is what validators take from each other without dropping any. Votes that arrive are counted, once per validator and never against what it voted before in the slot; when three fifths of the stake agree, their signatures added up are a certificate, which is checked like any other before it is used. The node tells gossip where it takes votes with `--vote-port`.
+
+```console
+$ ./build/leansol vote --shadow --identity identity.key --vote-account Ht7wK9baFqZe1SPAkQZWbBzrJWuwQvMWjjSozko1Z48t --state state
+from the final block AJzC6BxU of slot 475212891
+655 validators to exchange votes with, 654 with a known vote address; this one would send to them (shadow)
+slot 475212896: would vote for QMYsWpCk, final · certificates: proven final by the executor · the network: QMYsWpCk final, as voted · root
+slot 475212897: would vote for BKVi6dtG, final · certificates: proven final by the executor · the network: BKVi6dtG final, as voted · root
+```
+
+`--shadow` does everything but send. Fed 1,700 of mainnet's blocks at the chain's pace, with a restart halfway that kept the record, it would have voted for 1,677 blocks and every one of them is the block of its slot that became final; it would have voted final 1,636 times, each beside a vote for that very block and a certificate that it was notarized; never for a block and to skip in one slot; and after the restart nothing recorded was voted otherwise. Against a validator built from Agave's own crates (quinn, rustls, its message and certificate crates, outside this repository) its votes decode and their signatures hold under the BLS key Agave derives from the identity, the certificates it makes of that validator's votes and its own hold under Agave's verifier, the certificates it receives are used and sent back, a false one is not, both connections outlive 7 idle seconds, a stranger is closed with NOT_ADMITTED, and a datagram on the connection it opened closes that one with FLOODING and brings a new one a second later. Three mainnet validators, dialled for 3 seconds as if this node were admitted, completed each handshake and closed it with NOT_ADMITTED, as they must until it has stake. [`tests/voteservice.lean`](tests/voteservice.lean) shows the choices: whom it speaks to as epochs turn, the budget, whose votes count, the certificates it makes and passes on, the record across a restart.
 
 ## Run on-chain programs
 
@@ -1001,14 +1011,14 @@ Not supported: type classes, polymorphic or higher-order functions, lambdas, dep
 
 ```console
 $ make
-leanc: array accesses proven never to fail: 1921 of 1921 (by Lean's kernel: 1921)
-leanc: Nat operations proven never to fail: 2431 of 2431 (by Lean's kernel: 278)
-leanc: matches proven never to fail: 295 of 295 (by Lean's kernel: 295)
+leanc: array accesses proven never to fail: 2053 of 2053 (by Lean's kernel: 2053)
+leanc: Nat operations proven never to fail: 2560 of 2560 (by Lean's kernel: 298)
+leanc: matches proven never to fail: 323 of 323 (by Lean's kernel: 323)
 ```
 
 **Every check in the client is proven**, the runtime's included, and **every array index by a proof that Lean's kernel checks.** The source says, in Lean's own terms, why each access is in range: `a[i]` where a fact in scope bounds it (`for h : i in [0:n] do have : i < n := h.upper`, or `if h : 4 ≤ d.size ∧ o ≤ d.size - 4 then … d[o + 3] … else …`); `Vector α n` where the length is in the type (a BLS12-381 number is a `Vector UInt64 6`, BLAKE3's 80 vector registers a `Vector UInt8 5120`, and every register an AVX-512 operation names is proven inside it); a proof parameter where every caller knows the fact. The official toolchain checks each of those proofs with its kernel (`lake build`, which CI runs on every commit as "official Lean agrees"), and `leanc` leaves out the check the proof makes unnecessary. `make` insists on it (`--proven "" --kernel ""`): a change with an index Lean has not proven in range, or any other check that is not proven away, does not build. So the client cannot stop on a bad index, an overflow or a missing case, on any input, and spends no instruction making sure; and what rules out a bad index is Lean's kernel, not this repository's own prover.
 
-Two kinds of check are left to more than the kernel. A `match` that misses a case is refused by Lean itself, and the kernel checks the function it compiles to. A `Nat` that could leave 64 bits is `leanc`'s own concern (Lean's `Nat` has no end): where the sum is an index the kernel proved below an array's size it fits, since no array is that large (278 of them); the other 2,153 are proven by `leanc`'s prover. Getting here meant writing the code so that what makes an access safe is in plain view: a length tested once where a record's size is known; one array of records where there were parallel arrays; fixed lengths in the type; table indices taken by the mask that defines them; counters and offsets from the wire in `UInt64`. Some of it came out faster: the Zstandard decoder up to twice as fast, BLAKE3 by a tenth to a quarter.
+Two kinds of check are left to more than the kernel. A `match` that misses a case is refused by Lean itself, and the kernel checks the function it compiles to. A `Nat` that could leave 64 bits is `leanc`'s own concern (Lean's `Nat` has no end): where the sum is an index the kernel proved below an array's size it fits, since no array is that large (298 of them); the other 2,262 are proven by `leanc`'s prover. Getting here meant writing the code so that what makes an access safe is in plain view: a length tested once where a record's size is known; one array of records where there were parallel arrays; fixed lengths in the type; table indices taken by the mask that defines them; counters and offsets from the wire in `UInt64`. Some of it came out faster: the Zstandard decoder up to twice as fast, BLAKE3 by a tenth to a quarter.
 
 A proven check costs nothing at run time and is a statement about every run; one that is not proven stays in the program, as a check. Four options make that usable:
 
@@ -1061,6 +1071,7 @@ ok    fuzz_wire (official Lean agrees)
 ok    inplace (native only)
 ok    ipc (native only)
 ok    jit (official Lean agrees)
+ok    kernel (official Lean agrees)
 ok    memory (official Lean agrees)
 ok    panic (aborted with a bounds panic, as it must)
 ok    quic (official Lean agrees)
@@ -1079,9 +1090,10 @@ ok    versions (official Lean agrees)
 ok    vote (official Lean agrees)
 ok    voter (official Lean agrees)
 ok    votes (official Lean agrees)
+ok    voteservice (official Lean agrees)
 ok    zkproof (official Lean agrees)
 ok    zstd (official Lean agrees)
-39 passed, 0 failed
+41 passed, 0 failed
 ```
 
 The tests not marked "official Lean agrees" either use raw syscalls (`fork`, futexes), which exist only as machine code, or check behaviour specific to `leanc` (aborting on a bounds error, in-place updates).
@@ -1148,7 +1160,8 @@ lib/
                     snapshots (manifest, account files), the lattice hash, the accounts store,
                     the leader schedule, the footer's certificates, their check, and what they do to vote accounts,
                     the end of an epoch (stakes, rewards, the next epoch's budget),
-                    the proofs of the ZK ElGamal proof program, BLS12-381 for programs
+                    the proofs of the ZK ElGamal proof program, BLS12-381 for programs,
+                    votes and certificates, the rules for voting, and what the voting service decides
   Net/              IPv4 helpers, a DNS stub resolver, the TLS 1.3 handshake and QUIC connections
   Encoding/         hex, Base58, Base64, Zstandard decompression, tar
 client/           the tiles, the dashboard, the JSON/Prometheus export, main
@@ -1172,7 +1185,7 @@ lakefile.toml     lets the official toolchain check all of the above
 
 Being straightforward about what this is:
 
-- **Not a voting validator.** It verifies gossip; it receives and verifies every block; it holds mainnet's state as of a snapshot, verified account by account; and from there it [executes the chain](#execute-the-chain), block by block, to the bank hashes mainnet's leaders signed, through the turn of an epoch. It does not vote and does not produce blocks: it checks the validators' BLS signatures and can now [open the kind of connection they vote over](#speak-to-validators), but voting needs the votes themselves and the rules for casting them, the ability to execute a block before it is final (and to undo it), and a vote account with stake behind it.
+- **Not a voting validator yet.** It verifies gossip; it receives and verifies every block; it holds mainnet's state as of a snapshot, verified account by account; and from there it [executes the chain](#execute-the-chain), block by block, to the bank hashes mainnet's leaders signed, through the turn of an epoch. Its [voting side](#speak-to-validators) is written and runs in shadow; to vote it needs the executor to execute blocks before they are final and report them, the node to advertise its vote port, and stake behind its vote account. It does not produce blocks, and does not cast the weaker second votes that only help the chain past faults.
 - **It stops when it does not know.** Mainnet uses things no test set holds: a dozen of them stopped the executor in its first 47,000 blocks, five more in the next 250,000, and there will be more (feature activations are not followed). It stops at the first bank hash that differs, with the state as last saved, rather than carry on wrong.
 - **The executor is not part of the node yet.** The node saves verified blocks (`--spool`) and the executor is a second process reading them. It does not notice a transaction that was already processed, and its log of changes only grows.
 - **Translated programs are kept.** A program's machine code stays in memory for as long as the process runs: about 35 bytes for each sBPF instruction, more than half a gigabyte over 600 blocks. Nothing is evicted yet.

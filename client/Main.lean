@@ -10,6 +10,7 @@ import RunBlock
 import RunSnapshot
 import RunReplay
 import RunQuic
+import RunVote
 import Solana.LeaderSchedule
 import BlockTile
 import TurbineTile
@@ -36,6 +37,8 @@ def usage : String :=
   "  --tvu-port N        receive every block: advertise UDP port N for shreds and listen on it.\n" ++
   "                      Both it and --port must be reachable from the internet (validators ping the\n" ++
   "                      gossip port before they believe a node exists); they may be the same port.\n" ++
+  "  --vote-port N       tell validators, in gossip, to send their votes to UDP port N, where\n" ++
+  "                      `leansol vote` takes them (it must be reachable from the internet)\n" ++
   "  --follow-tiles N    processes that assemble and verify the blocks received that way (default 6)\n" ++
   "  --state DIR         a store loaded by `leansol snapshot`: the stakes in its manifest give the\n" ++
   "                      leader schedule, and each block must then be signed by its slot's leader\n" ++
@@ -65,7 +68,9 @@ def usage : String :=
   "       leansol replay [options]           execute blocks against the loaded state and compare\n" ++
   "                                          bank hashes (see `leansol replay --help`)\n" ++
   "       leansol quic IP:PORT [PROTOCOL]    open the kind of connection validators vote over,\n" ++
-  "                                          and say who answered\n"
+  "                                          and say who answered\n" ++
+  "       leansol vote [options]             vote on the blocks the executor reports, and exchange votes\n" ++
+  "                                          with the other validators (see `leansol vote --help`)\n"
 
 def die (msg : String) : IO Unit := do
   IO.eprintln s!"leansol: {msg}"
@@ -166,6 +171,9 @@ def main : IO Unit := do
   if command == "quic" then
     RunQuic.main
     return
+  if command == "vote" then
+    RunVote.main
+    return
   if command == "account" then
     RunSnapshot.account
     return
@@ -176,6 +184,7 @@ def main : IO Unit := do
   let mut fanout := 12
   let mut blockInterval : UInt64 := 5
   let mut tvuPort : UInt16 := 0
+  let mut votePort : UInt16 := 0
   let mut followTiles := 6
   let mut spool := ""
   let mut stateDir := ""
@@ -218,6 +227,8 @@ def main : IO Unit := do
         blockInterval := (← numberArg a v).toUInt64
       else if a == "--tvu-port" then
         tvuPort := (← numberArg a v).toUInt16
+      else if a == "--vote-port" then
+        votePort := (← numberArg a v).toUInt16
       else if a == "--follow-tiles" then
         followTiles := ← numberArg a v
       else if a == "--state" then
@@ -314,7 +325,7 @@ def main : IO Unit := do
   let cfg : Config :=
     { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule,
       shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout.toUInt32,
-      cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, followTiles := followTiles, spool := spool }
+      cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, votePort := votePort, followTiles := followTiles, spool := spool }
   -- the HTTP endpoint is opened here, before forking, so that a port that
   -- is already taken is reported instead of silently missing
   let mut httpFd := noFd

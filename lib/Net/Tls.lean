@@ -118,8 +118,10 @@ structure Session where
   /-- (client) the server asked for a certificate, with this context to echo -/
   asked : Bool
   context : ByteArray
-  /-- the other side's identity key, once its signature has been checked -/
+  /-- the other side's identity key, as its certificate gives it, and whether its signature of the
+  handshake has been checked: only then has the other side proven to hold it -/
   peer : ByteArray
+  proven : Bool
   /-- the other side's QUIC transport parameters -/
   parameters : ByteArray
   error : String
@@ -130,7 +132,7 @@ def Session.fail (s : Session) (why : String) : Session := { s with stage := 9, 
 /-- A session that has said nothing yet. -/
 def session (server : Bool) (random secret : ByteArray) (protocol : String) (own : ByteArray) : Session :=
   ⟨server, random, secret, protocol, own, ByteArray.empty, 0, ByteArray.empty, ByteArray.empty, ByteArray.empty, ByteArray.empty,
-    ByteArray.empty, false, ByteArray.empty, ByteArray.empty, ByteArray.empty, ""⟩
+    ByteArray.empty, false, ByteArray.empty, ByteArray.empty, false, ByteArray.empty, ""⟩
 
 /-- The client's first message, and the session that sent it. `name` is the server's name. -/
 def hello (random secret : ByteArray) (name protocol : String) (parameters : ByteArray) : Session × ByteArray :=
@@ -236,20 +238,20 @@ def Session.take (s : Session) (m seed identity : ByteArray) : Session × ByteAr
     -- Certificate: a context, then a list whose first entry is the sender's own
     let o := 1 + number body 0 1
     let cert := body.extract (o + 6) (o + 6 + number body (o + 3) 3)
-    return ({ s with transcript := s.transcript ++ m, peer := keyIn cert }, nothing, nothing)
+    return ({ s with transcript := s.transcript ++ m, peer := keyIn cert, proven := false }, nothing, nothing)
   if kind == 15 then
     -- CertificateVerify: the sender's signature of everything up to its certificate
     if number body 0 2 != 0x0807 || s.peer.size != 32
         || !(Ed25519.verify s.peer (body.extract 4 (4 + number body 2 2)) (toSign (!s.server) s.transcript)) then
       return (s.fail "the other side's signature does not hold", nothing, nothing)
-    return ({ s with transcript := s.transcript ++ m }, nothing, nothing)
+    return ({ s with transcript := s.transcript ++ m, proven := true }, nothing, nothing)
   if kind == 20 && s.server then
-    -- the client's closing hash; it must have shown its certificate first
-    if s.peer.size != 32 || body != finished s.clientHandshake s.transcript then
+    -- the client's closing hash; it must have shown its certificate and signed with its key first
+    if !s.proven || body != finished s.clientHandshake s.transcript then
       return (s.fail "the client's closing hash does not fit, or it showed no certificate", nothing, nothing)
     return ({ s with stage := 2 }, nothing, nothing)
   if kind == 20 then
-    if body != finished s.serverHandshake s.transcript then
+    if !s.proven || body != finished s.serverHandshake s.transcript then
       return (s.fail "the server's closing hash does not fit", nothing, nothing)
     let upTo := s.transcript ++ m
     let mut out := if s.asked then proof false s.context upTo seed identity else ByteArray.empty

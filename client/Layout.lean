@@ -129,6 +129,8 @@ structure Config where
   blockInterval : UInt64
   /-- The UDP port shreds are received on (and advertised in gossip), or 0 for none. -/
   tvuPort : UInt16
+  /-- The UDP port `leansol vote` takes other validators' votes on, as advertised in gossip, or 0 for none. -/
+  votePort : UInt16
   /-- How many tiles assemble and verify blocks from those shreds. -/
   followTiles : Nat
   /-- The leader schedule (`LeaderSchedule.table`), computed from the stakes in a loaded snapshot; empty without one. -/

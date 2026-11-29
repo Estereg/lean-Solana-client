@@ -384,7 +384,10 @@ def blsKey (material0 : ByteArray) : Array UInt64 := Id.run do
   let mut salt := "BLS-SIG-KEYGEN-SALT-".toUTF8
   let mut secret : Array UInt64 := Array.replicate 4 0
   for _ in [0:8] do
-    if secret[0]! ||| secret[1]! ||| secret[2]! ||| secret[3]! == 0 then
+    let mut any : UInt64 := 0
+    for x in secret do
+      any := any ||| x
+    if any == 0 then
       salt := Sha256.hash salt
       let key := Hkdf.extract salt material
       let first := Hkdf.hmac key (info.push 1)

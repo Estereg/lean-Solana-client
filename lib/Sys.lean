@@ -99,6 +99,35 @@ def writeFileMode (path : String) (data : ByteArray) (mode : UInt64) : IO Bool :
 /-- `writeFileMode` with the usual permissions for a public file (0644). -/
 def writeFileAtomic (path : String) (data : ByteArray) : IO Bool := writeFileMode path data 0x1a4
 
+/-- Replaces the file at `path` (in directory `dir`) as `writeFileAtomic` does, and returns only once the
+bytes and the new name are on the disk (fsync of the file, then of the directory), so that what it
+wrote survives the machine stopping at any moment after. -/
+def writeFileDurable (path dir : String) (data : ByteArray) : IO Bool := do
+  let tmp := (path ++ ".tmp").toUTF8.push 0
+  let fd ← syscall 2 (Unsafe.addr tmp + 24) 0x241 0x1a4 0 0 0
+  if isErr fd then
+    return false
+  let p := Unsafe.addr data
+  let mut off : UInt64 := 0
+  let mut ok := true
+  while ok && off < data.size.toUInt64 do
+    let r ← syscall 1 fd (p + 24 + off) (data.size.toUInt64 - off) 0 0 0
+    ok := !(isErr r) && r != 0
+    off := off + (if ok then r else 0)
+  ok := ok && !(isErr (← syscall 74 fd 0 0 0 0 0))
+  close fd
+  let dst := path.toUTF8.push 0
+  if !ok || isErr (← syscall 82 (Unsafe.addr tmp + 24) (Unsafe.addr dst + 24) 0 0 0 0) then
+    return false
+  -- O_RDONLY | O_DIRECTORY
+  let cdir := dir.toUTF8.push 0
+  let d ← syscall 2 (Unsafe.addr cdir + 24) 0x10000 0 0 0 0
+  if isErr d then
+    return false
+  let r ← syscall 74 d 0 0 0 0 0
+  close d
+  return !(isErr r)
+
 /-- True when `fd` is a terminal (TCGETS succeeds). -/
 def isTty (fd : UInt64) : IO Bool := do
   let buf := scratch 64

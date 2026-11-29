@@ -34,10 +34,11 @@ def versionMinor : UInt64 := 19
 def versionPatch : UInt64 := 0
 
 /-- Our `CrdsData::ContactInfo`: identity, software version, the gossip socket
-and, if `tvuPort` is not 0, the socket shreds should be sent to. Naming that
-socket is what makes validators include this node when they relay blocks. -/
+and, if `tvuPort` is not 0, the socket shreds should be sent to (naming it is
+what makes validators include this node when they relay blocks), and if
+`votePort` is not 0, the socket where it takes other validators' votes. -/
 def contactInfo (pubkey : ByteArray) (wallclockMs outsetUs shredVersion : UInt64) (ip : UInt32)
-    (port tvuPort : UInt16) : ByteArray := Id.run do
+    (port tvuPort votePort : UInt16) : ByteArray := Id.run do
   let mut b := ByteArray.emptyWithCapacity 128
   b := putU32 b 11
   b := b ++ pubkey
@@ -58,20 +59,28 @@ def contactInfo (pubkey : ByteArray) (wallclockMs outsetUs shredVersion : UInt64
   b := b.push (ip >>> 8).toUInt8
   b := b.push ip.toUInt8
   -- sockets, in order of port: (kind, address index, port as an offset from the previous entry).
-  -- Kind 0 is gossip, kind 10 is where shreds are received.
-  if tvuPort == 0 then
-    b := (((b.push 1).push 0).push 0)
-    b := putVarint b port.toUInt64
-  else if tvuPort < port then
-    b := (((b.push 2).push 10).push 0)
-    b := putVarint b tvuPort.toUInt64
-    b := ((b.push 0).push 0)
-    b := putVarint b (port - tvuPort).toUInt64
-  else
-    b := (((b.push 2).push 0).push 0)
-    b := putVarint b port.toUInt64
-    b := ((b.push 10).push 0)
-    b := putVarint b (tvuPort - port).toUInt64
+  -- Kind 0 is gossip, 10 where shreds are received, 13 where votes are taken.
+  let mut sockets : Array (UInt64 × UInt8) := #[(port.toUInt64, 0)]
+  if tvuPort != 0 then
+    sockets := sockets.push (tvuPort.toUInt64, 10)
+  if votePort != 0 then
+    sockets := sockets.push (votePort.toUInt64, 13)
+  b := b.push sockets.size.toUInt8
+  let mut last : UInt64 := 0
+  let mut written : UInt64 := 0
+  for _ in sockets do
+    -- the next is the one of the lowest port not yet written
+    let mut next : Nat := 0
+    let mut lowest : UInt64 := 0x10000
+    let mut kind : UInt8 := 0
+    for h : k in [0:sockets.size] do
+      if (written >>> k.toUInt64) &&& 1 == 0 && sockets[k].1 < lowest then
+        next := k
+        lowest := sockets[k].1
+        kind := sockets[k].2
+    written := written ||| (1 <<< next.toUInt64)
+    b := putVarint ((b.push kind).push 0) (lowest - last)
+    last := lowest
   -- no extensions
   b := b.push 0
   return b

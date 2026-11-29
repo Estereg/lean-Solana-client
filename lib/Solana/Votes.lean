@@ -41,20 +41,19 @@ def Message.bytes (m : Message) (version : UInt64) : ByteArray :=
 
 /-- A message from its bytes; none unless it is exactly one message of a known kind for this shred version. -/
 def parse (b : ByteArray) (version : UInt64) : Option Message := Id.run do
-  if b.size < 204 || b[0]! != 1 || b[1]! == 0 || b[1]! > 12 then
+  let kind := (Wire.u8 b 1).toUInt8
+  if b.size < 204 || Wire.u8 b 0 != 1 || kind == 0 || kind > 12 then
     return none
-  let kind := b[1]!
   let signatureAt := if namesBlock kind then 42 else 10
-  let mut stop := signatureAt + 192
-  let mut bitmap := ByteArray.empty
-  if kind > 6 then
-    if stop + 8 > b.size || Wire.u64 b stop > 1024 then
-      return none
-    bitmap := b.extract (stop + 8) (stop + 8 + (Wire.u64 b stop).toNat)
-    stop := stop + 8 + (Wire.u64 b stop).toNat
-  if stop + 2 != b.size || Wire.u16 b stop != version then
+  -- (a certificate's bitmap follows the signature, behind its length: 1,024 bytes at most)
+  let length := (if kind > 6 then Wire.u64 b (signatureAt + 192) else 0).toNat
+  if length > 1024 then
     return none
-  return some ⟨kind, Wire.u64 b 2, if namesBlock kind then b.extract 10 42 else ByteArray.empty, b.extract signatureAt (signatureAt + 192), bitmap⟩
+  let bitmapAt := signatureAt + (if kind > 6 then 200 else 192)
+  if bitmapAt + length + 2 != b.size || Wire.u16 b (bitmapAt + length) != version then
+    return none
+  return some ⟨kind, Wire.u64 b 2, if namesBlock kind then b.extract 10 42 else ByteArray.empty, b.extract signatureAt (signatureAt + 192),
+    b.extract bitmapAt (bitmapAt + length)⟩
 
 /-- What the signers of a vote of this kind sign. -/
 def signed (kind : UInt8) (m : Message) (version : UInt64) : ByteArray := Alpenglow.vote kind m.slot m.block version
@@ -70,13 +69,20 @@ def holds (m : Message) (key : Bls12381.Point) (version : UInt64) : Bool :=
   | none => false
   | some signature => m.kind <= 6 && Bls12381.verify key (signed m.kind m version) Alpenglow.voteDomain signature
 
+/-- A vote's signature as a point, taken as written and not checked: votes are added up, and what they
+add up to is checked once, as a certificate (checking each would take 20 ms a vote). -/
+def point (m : Message) : Bls12381.Point :=
+  let b := m.signature
+  if Fast.byte b 0 &&& 0x40 != 0 then Bls12381.Point.infinity
+  else ⟨⟨Bls12381.enter (Bls12381.coordinate b 48), Bls12381.enter (Bls12381.coordinate b 0)⟩,
+    ⟨Bls12381.enter (Bls12381.coordinate b 144), Bls12381.enter (Bls12381.coordinate b 96)⟩, Bls12381.Fp2.one⟩
+
 /-- What a bitmap says of a rank: 0 it did not sign, 1 it signed the vote the certificate is named
 after, 2 it signed the weaker second vote (only a bitmap in threes can say so: five ranks a byte). -/
 def role (bitmap : ByteArray) (rank : Nat) : Nat :=
   if bitmap.size < 3 || rank >= (Wire.u16 bitmap 1).toNat then 0
-  else if bitmap[0]! == 0 then (if Alpenglow.named bitmap rank then 1 else 0)
-  else if 3 + rank / 5 >= bitmap.size then 0
-  else (bitmap[3 + rank / 5]!.toNat / (if rank % 5 == 0 then 1 else if rank % 5 == 1 then 3 else if rank % 5 == 2 then 9 else if rank % 5 == 3 then 27 else 81)) % 3
+  else if Wire.u8 bitmap 0 == 0 then (if Alpenglow.named bitmap rank then 1 else 0)
+  else ((Wire.u8 bitmap (3 + rank / 5)).toNat / (if rank % 5 == 0 then 1 else if rank % 5 == 1 then 3 else if rank % 5 == 2 then 9 else if rank % 5 == 3 then 27 else 81)) % 3
 
 /-- A bitmap of `count` ranks, in twos if no rank has the second role and in threes otherwise. -/
 def bitmapOf (roles : Array Nat) : ByteArray := Id.run do
@@ -86,11 +92,14 @@ def bitmapOf (roles : Array Nat) : ByteArray := Id.run do
     if r == 2 then
       threes := true
   let per := if threes then 5 else 8
-  let mut b := Fast.pushZeros (Fast.push16 (ByteArray.empty.push (if threes then 1 else 0)) count.toUInt64) ((count + per - 1) / per)
-  for i in [0:count] do
-    let at_ := 3 + i / per
-    let place : Nat := if threes then (if i % 5 == 0 then 1 else if i % 5 == 1 then 3 else if i % 5 == 2 then 9 else if i % 5 == 3 then 27 else 81) else 1 <<< (i % 8)
-    b := b.set! at_ (b[at_]! + (roles[i]! * place).toUInt8)
+  let mut b := Fast.push16 (ByteArray.empty.push (if threes then 1 else 0)) count.toUInt64
+  let mut byte : UInt64 := 0
+  for h : i in [0:count] do
+    let place : UInt64 := if threes then (if i % 5 == 0 then 1 else if i % 5 == 1 then 3 else if i % 5 == 2 then 9 else if i % 5 == 3 then 27 else 81) else 1 <<< (i % 8).toUInt64
+    byte := byte + (roles[i]'h.upper).toUInt64 * place
+    if i % per == per - 1 || i + 1 == count then
+      b := b.push byte.toUInt8
+      byte := 0
   return b
 
 /-- Is a certificate backed by the epoch's validators? Its bitmap must be well formed and name only
@@ -99,36 +108,42 @@ certificate is named after or, for the two kinds that allow it (notarize-fallbac
 and the weaker second vote; and their stake must be three fifths of all, four for a fast finalization. -/
 def certified (m : Message) (s : Alpenglow.Signers) (version : UInt64) : Bool := Id.run do
   let b := m.bitmap
-  if m.kind < 7 || m.kind > 11 || b.size < 3 || b[0]! > 1 || s.total == 0 then
+  if m.kind < 7 || m.kind > 11 || b.size < 3 || Wire.u8 b 0 > 1 || s.total == 0 then
     return false
-  let threes := b[0]! == 1
+  let threes := Wire.u8 b 0 == 1
   let count := (Wire.u16 b 1).toNat
   let first : UInt8 := if m.kind == 7 then 2 else if m.kind == 11 then 3 else 1
   let second : UInt8 := if m.kind == 10 then 4 else if m.kind == 11 then 5 else 0
   if count > s.keys.size || b.size != 3 + (if threes then (count + 4) / 5 else (count + 7) / 8) || (threes && second == 0) then
     return false
-  let mut keys := #[Bls12381.Point.infinity, Bls12381.Point.infinity]
+  -- the keys of those who signed the first vote and of those who signed the second, added up
+  let mut firsts := Bls12381.Point.infinity
+  let mut seconds := Bls12381.Point.infinity
   let mut stake : UInt64 := 0
-  for rank in [0:count] do
+  for h : rank in [0:s.keys.size] do
     let r := role b rank
     if r != 0 then
-      if s.keys[rank]!.isInfinity then
+      let key := s.keys[rank]'h.upper
+      if key.isInfinity then
         return false
-      keys := keys.set! (r - 1) (keys[r - 1]!.add s.keys[rank]!)
-      stake := stake + s.stakes[rank]!
-  for i in [3:b.size] do
-    if threes && b[i]! >= 243 then
+      if r == 1 then
+        firsts := firsts.add key
+      else
+        seconds := seconds.add key
+      stake := stake + (if h2 : rank < s.stakes.size then s.stakes[rank] else 0)
+  for h : i in [3:b.size] do
+    if threes && b[i]'h.upper >= 243 then
       return false
   match Bls12381.Point.ofWide m.signature with
   | none => return false
   | some signature =>
     let mut plain : Array Bls12381.Point := #[Bls12381.generator.neg]
     let mut twisted : Array Bls12381.Point := #[signature]
-    if !keys[0]!.isInfinity then
-      plain := plain.push keys[0]!
+    if !firsts.isInfinity then
+      plain := plain.push firsts
       twisted := twisted.push (Bls12381.hashToCurve (signed first m version) Alpenglow.voteDomain)
-    if !keys[1]!.isInfinity then
-      plain := plain.push keys[1]!
+    if !seconds.isInfinity then
+      plain := plain.push seconds
       twisted := twisted.push (Bls12381.hashToCurve (signed second m version) Alpenglow.voteDomain)
     return plain.size > 1 && 5 * stake >= (if m.kind == 8 then 4 else 3) * s.total && Bls12381.pairingsCancel plain twisted
 

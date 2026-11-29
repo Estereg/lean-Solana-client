@@ -1,0 +1,29 @@
+# A systemd unit for the voting side of a leansol node, in shadow (it says what it would vote and
+# sends nothing) until its vote account has stake; then drop --shadow.
+#
+#   sudo cp deploy/leansol-vote.service /etc/systemd/system/
+#   sudo systemctl enable --now leansol-vote
+#
+# It needs the node run with `--metrics` and `--vote-port 8004` (open UDP 8004 to the internet), and the
+# executor (leansol-replay) beside it, which reports blocks to 127.0.0.1:8005 and writes each epoch's
+# validators into the state. Its record of votes (state/vote-record.bin) must stay with the identity:
+# never run two of these with one identity, and never start one without the record of the last.
+[Unit]
+Description=lean-solana-client: votes (leansol vote)
+Documentation=https://github.com/MidTermDev/lean-Solana-client
+After=leansol.service
+Wants=leansol.service
+
+[Service]
+User=leansol
+WorkingDirectory=/var/lib/leansol
+ExecStart=/usr/local/bin/leansol vote --shadow --identity /var/lib/leansol/identity.key --vote-account VOTE_ACCOUNT --state /var/lib/leansol/state --port 8004
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/leansol
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -644,6 +644,12 @@ def Conn.datagram (c : Conn) (payload : ByteArray) : Conn × ByteArray :=
 /-- A packet that keeps the connection alive, or one that ends it. -/
 def Conn.ping (c : Conn) : Conn × ByteArray := c.packet 2 ((acknowledgement c.spaces[2].seen).push 1)
 
+/-- A packet that ends an established connection with the application's code and reason (validators
+close vote connections so: 3 NOT_ADMITTED, 6 FLOODING, ...). -/
+def Conn.shut (c : Conn) (code : UInt64) (reason : String) : Conn × ByteArray :=
+  ({ c with closed := true, error := s!"closed here: {reason}" }).packet 2
+    (putVar (putVar (ByteArray.empty.push 0x1d) code) reason.toUTF8.size.toUInt64 ++ reason.toUTF8)
+
 def Conn.goodbye (c : Conn) : Conn × ByteArray :=
   let level := if c.spaces[2].send.key.size != 0 then 2 else if c.spaces[1].send.key.size != 0 then 1 else 0
   ({ c with closed := true, error := "closed here" }).packet level ((((ByteArray.empty.push 0x1c).push 0).push 0).push 0)

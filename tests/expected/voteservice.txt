@@ -1,0 +1,39 @@
+epoch 1100: 4 validators, stake 140; validator 2 has rank 2, validator 4 none (4)
+peers with the root in the middle of 1100: 0 1 2 3
+peers with the root 30,000 slots before its end: 0 1 2 3 4
+peers with the root 30,001 slots before: 0 1 2 3
+peers with the root at the first slot of 1101: 0 1 2 3 4
+peers with the root at its 8th: 0 1 2 3 4
+peers with the root at its 9th: 2 3 4
+peers with the root at the end of 1101, the next epoch not known: 2 3 4
+sending: true, in shadow false, not admitted false
+at 1000 ms: 50 go, the first 0, 10 wait
+at 1001 ms: 0 go, 10 wait
+at 1100 ms: 5 go, the first 50, 5 wait
+at 1300 ms: 5 go, the first 55, 0 wait
+at 3000 ms: 0 go, 0 wait
+300 more: 250 wait, 50 dropped
+a vote from validator 1's connection: counted as rank 1 of epoch 1100
+one from this validator's own (3): not counted; from validator 4, not of epoch 1100: not counted
+for the root's slot: not counted; 40 past the highest ready: counted as rank 1 of epoch 1100; 41 past: not counted
+for a slot of epoch 1101, from validator 4: counted as rank 2 of epoch 1101
+validator 0 votes for A: no certificate; stake for A 50
+the same vote again: no certificate; stake for A 50
+validator 0 votes to skip, after voting for A: no certificate; stake for skipping 0
+validators 1 and 2 vote to skip: no certificate; no certificate; stake for skipping 70
+validator 2 votes for A, after its skip: no certificate; stake for A 50
+this validator (3) votes to skip: certificate of kind 11, bitmap 0004000e; known now: true
+in the next slot validators 0, 1 and 2 vote for B: no certificate; certificate of kind 9, bitmap 00040003; certificate of kind 8, bitmap 00040007
+in the slot after: validator 0 votes for A, then validator 1's connection brings validator 2's vote for A: no certificate; no certificate
+validator 2 votes for A itself: no certificate (a false signature is in the sum: the certificate is left to the others)
+the skip certificate holds: true
+the same certificate received: 0 (known: not used or sent again)
+received where it is not known: 1 (it holds: used and sent on); again: 0
+with another signature: 2 (does not hold)
+for the slot before the root: 0; 30,001 past it: 0
+after the root moves past the first slot: 2 slots of votes, 2 certificates
+before the restart, the votes: 1 (1 in slot 475200100)
+the record: 81 bytes
+after it, block B of the same slot: 0 votes
+a certificate that A is notarized: 2 acts, of kinds 2 (final) and 21 (fetch A)
+the record, for another identity: false; cut short: false; no file: true
