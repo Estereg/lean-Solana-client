@@ -1,4 +1,5 @@
 import Solana.Native
+import Solana.BlsCalls
 
 /-!
 # An sBPF virtual machine
@@ -575,6 +576,36 @@ partial def execute (m : Machine) (st0 : State) (programId : ByteArray) (metas :
               mem := digest.copySlice 0 mem dest 32
             else
               status := accessViolation
+        else if id == sysCurveDecompress || id == sysCurvePairing || ((id == sysCurveValidate || id == sysCurveOp) && BlsCalls.group a1 != 0) then
+          -- BLS12-381 (`Solana.BlsCalls` says what a call costs, reads and makes); a curve id or an operation
+          -- that Agave refuses ends the program
+          let kind := if id == sysCurveValidate then 0 else if id == sysCurveOp then 1 else if id == sysCurveDecompress then 2 else 3
+          let call := BlsCalls.Call.of kind a1 a2 a3 regs[4]! regs[5]!
+          units := units + call.units
+          if call.units == 0 then
+            status := runtimeError
+            detail := "ProgramFailedToComplete"
+          else if units <= budget then
+            let x1 := readBytes p mem input call.src1 call.len1
+            let y1 := readBytes p mem input call.src2 call.len2
+            match x1, y1 with
+            | some x, some y =>
+              let (answer, out) := BlsCalls.Call.run kind a1 a2 x y
+              result := answer
+              let dest := writable p input call.target out.size.toUInt64
+              if Wire.ok dest then
+                mem := out.copySlice 0 mem dest out.size
+              else
+                let (how, code, what) := refusal input call.target out.size true
+                status := how
+                r0 := code
+                detail := what
+            | _, _ =>
+              let (how, code, what) := if x1.isNone then refusal input call.src1 call.len1.toNat false
+                else refusal input call.src2 call.len2.toNat false
+              status := how
+              r0 := code
+              detail := what
         else if id == sysCurveValidate then
           -- is this a point of the curve? (a1 = how it is written: 0 Edwards, 1 Ristretto; a2 = the point)
           if a1 <= 1 then

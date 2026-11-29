@@ -14,7 +14,7 @@ SRC     := $(wildcard leanc/*.c) leanc/leanc.h
 LEAN_SRC := $(wildcard rt/*.lean lib/*.lean lib/*/*.lean client/*.lean)
 INCLUDE := -I rt -I lib -I client
 # Code that must not be able to fail at run time: the build stops unless leanc proves every check in it away.
-PROVEN  := --proven Voter.
+PROVEN  := --proven Voter. --proven BlsCalls.
 
 all: $(LEANC) build/leansol
 

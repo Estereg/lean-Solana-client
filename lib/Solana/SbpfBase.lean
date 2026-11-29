@@ -110,6 +110,8 @@ def sysPoseidon : UInt64 := 35
 def sysAllocFree : UInt64 := 36
 def sysBn128 : UInt64 := 37
 def sysBn128Convert : UInt64 := 38
+def sysCurveDecompress : UInt64 := 39
+def sysCurvePairing : UInt64 := 40
 def sysUnknown : UInt64 := 255
 
 /-- True when the NUL-terminated string at `b[o ..]` equals `name`. -/
@@ -132,6 +134,8 @@ def syscallId (b : ByteArray) (o : Nat) : UInt64 :=
   else if cstrIs b o "sol_curve_validate_point" then sysCurveValidate
   else if cstrIs b o "sol_curve_group_op" then sysCurveOp
   else if cstrIs b o "sol_curve_multiscalar_mul" then sysCurveMsm
+  else if cstrIs b o "sol_curve_decompress" then sysCurveDecompress
+  else if cstrIs b o "sol_curve_pairing_map" then sysCurvePairing
   else if cstrIs b o "sol_poseidon" then sysPoseidon
   else if cstrIs b o "sol_alloc_free_" then sysAllocFree
   else if cstrIs b o "sol_alt_bn128_group_op" then sysBn128
@@ -286,11 +290,10 @@ def syscallNames : Array String := #["sol_log_", "sol_log_64_", "sol_log_pubkey"
   "sol_try_find_program_address", "sol_create_program_address", "sol_get_processed_sibling_instruction",
   "sol_keccak256", "sol_blake3", "sol_secp256k1_recover", "sol_curve_validate_point", "sol_curve_group_op",
   "sol_curve_multiscalar_mul", "sol_poseidon", "sol_alloc_free_", "sol_alt_bn128_group_op",
-  "sol_alt_bn128_compression"]
+  "sol_alt_bn128_compression", "sol_curve_decompress", "sol_curve_pairing_map"]
 
 /-- Every system call Agave's runtime registers (those above, and those this machine does not provide yet). -/
-def allSyscallNames : Array String := #["sol_curve_pairing_map", "sol_get_fees_sysvar",
-  "sol_big_mod_exp"]
+def allSyscallNames : Array String := #["sol_get_fees_sysvar", "sol_big_mod_exp"]
 
 /-- The system call a hash names, or `sysUnknown`. -/
 def syscallByHash (hash : UInt64) : UInt64 := Id.run do
