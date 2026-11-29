@@ -989,31 +989,35 @@ The node table lives in the gossip tile. Other processes read it through a share
 | | supported |
 |---|---|
 | **Definitions** | `def`, `partial def`, `structure` (with defaults), `inductive` (enums and constructors with fields), `abbrev` for types, `namespace` / `open` / `import`, `@[inline]`, `@[extern]` |
-| **Types** | `Nat`, `UInt8/16/32/64`, `USize`, `Bool`, `Char`, `String`, `ByteArray`, `Array α`, `Option α`, `α × β`, `Unit`, structures, inductives, `IO α` |
+| **Types** | `Nat`, `UInt8/16/32/64`, `USize`, `Bool`, `Char`, `String`, `ByteArray`, `Array α`, `Vector α n` (an array of `n`, the length for proofs; of bytes, a `ByteArray`), `Option α`, `α × β`, `Unit`, structures, inductives, `IO α` |
 | **Expressions** | function application, `if`, `match` (nested, multi-scrutinee, alternatives), `let` and destructuring `let`, `⟨…⟩`, `{ x := … }`, `{ s with … }`, `#[…]`, `a[i]!`, `s!"…{e}…"`, `x.f` method calls, `.ctor`, `|>.`, `<\|` |
 | **`do` notation** | `let`, `let mut`, `←`, `(← e)`, reassignment, `if`/`unless`, `for x in [a:b]` / arrays / byte arrays, `while`, `repeat`, `break`, `continue`, `return`, `match`, in both `IO` and `Id.run do` |
+| **Proofs** | `a[i]` and `a[i]'h` (the index proven in range), `a.set i v`, `if h : c`, `for h : i in [a:b]`, `while h : c`, `have`, `(by …)`, `theorem`, parameters that are propositions and implicit `{n : Nat}`: all checked by the official toolchain, all erased by `leanc`, which leaves out the check a proof makes unnecessary |
 | **Library** | integer arithmetic, bit operations and conversions, `Array` and `ByteArray` basics, `String` basics, `IO.println`, `IO.sleep`, `IO.monoMsNow`, `IO.getRandomBytes`, … |
 
-Not supported: type classes, polymorphic or higher-order functions, lambdas, dependent types, tactics, `List`, exceptions, and most of the standard library. Declarations `leanc` has no use for (`theorem`, `instance`, `deriving`) are parsed and skipped, so files can carry proofs and instances for the official toolchain.
+Not supported: type classes, polymorphic or higher-order functions, lambdas, dependent types (but for the lengths of `Vector`s), tactics outside proofs, `List`, exceptions, and most of the standard library. Declarations `leanc` has no use for (`theorem`, `instance`, `deriving`) are parsed and skipped, so files can carry proofs and instances for the official toolchain.
 
 **Checks, and the proof that they cannot fire.** Compiled code guards every array access, every operation on `Nat` that could leave 64 bits, and the end of every `match`. [`leanc/prove.c`](leanc/prove.c) removes the guards it can prove are never needed, so that what is left out is left out on a proof and not on a hope. It walks each function the way it runs and keeps what is known on the path it is on as linear inequalities between values: an index was compared with a size, a loop counter is below its limit, an array that was only written to has kept its length. Loop invariants are found by trial (a counter only grows, an array does not shrink, a counter and an array's length keep their distance), and a guess the loop's body does not preserve is dropped. A check is proven when the facts together with its failure have no solution. With `--whole` the same is done between functions: what every caller passes, what a function returns, what every value of a structure keeps true of a field, each kept only if every call, every return and every place such a value is made upholds it.
 
 ```console
 $ make
-leanc: array accesses proven never to fail: 2324 of 2324
-leanc: Nat operations proven never to fail: 2497 of 2497
-leanc: matches proven never to fail: 291 of 291
+leanc: array accesses proven never to fail: 1921 of 1921 (by Lean's kernel: 1921)
+leanc: Nat operations proven never to fail: 2431 of 2431 (by Lean's kernel: 278)
+leanc: matches proven never to fail: 295 of 295 (by Lean's kernel: 295)
 ```
 
-**Every check in the client is proven**, the runtime's included, and the build insists on it: `make` passes `--proven ""`, so a change that leaves one check unproven does not build. The client cannot stop on a bad index, an overflow or a missing case, on any input, and spends no instruction making sure. Getting there meant writing the code so that what makes an access safe is in plain view: a length tested once where a record's size is known, after which every read of it is proven; one array of records where there were parallel arrays; table indices taken by the mask that defines them; counters and offsets from the wire in `UInt64`, which wraps, rather than `Nat`, which may not; fixed-size numbers built as literals, so that every function they reach knows their size. Some of it came out faster: the Zstandard decoder up to twice as fast, Reed–Solomon by a fifth.
+**Every check in the client is proven**, the runtime's included, and **every array index by a proof that Lean's kernel checks.** The source says, in Lean's own terms, why each access is in range: `a[i]` where a fact in scope bounds it (`for h : i in [0:n] do have : i < n := h.upper`, or `if h : 4 ≤ d.size ∧ o ≤ d.size - 4 then … d[o + 3] … else …`); `Vector α n` where the length is in the type (a BLS12-381 number is a `Vector UInt64 6`, BLAKE3's 80 vector registers a `Vector UInt8 5120`, and every register an AVX-512 operation names is proven inside it); a proof parameter where every caller knows the fact. The official toolchain checks each of those proofs with its kernel (`lake build`, which CI runs on every commit as "official Lean agrees"), and `leanc` leaves out the check the proof makes unnecessary. `make` insists on it (`--proven "" --kernel ""`): a change with an index Lean has not proven in range, or any other check that is not proven away, does not build. So the client cannot stop on a bad index, an overflow or a missing case, on any input, and spends no instruction making sure; and what rules out a bad index is Lean's kernel, not this repository's own prover.
 
-A proven check costs nothing at run time and is a statement about every run; one that is not proven stays in the program, as a check. Three options make that usable:
+Two kinds of check are left to more than the kernel. A `match` that misses a case is refused by Lean itself, and the kernel checks the function it compiles to. A `Nat` that could leave 64 bits is `leanc`'s own concern (Lean's `Nat` has no end): where the sum is an index the kernel proved below an array's size it fits, since no array is that large (278 of them); the other 2,153 are proven by `leanc`'s prover. Getting here meant writing the code so that what makes an access safe is in plain view: a length tested once where a record's size is known; one array of records where there were parallel arrays; fixed lengths in the type; table indices taken by the mask that defines them; counters and offsets from the wire in `UInt64`. Some of it came out faster: the Zstandard decoder up to twice as fast, BLAKE3 by a tenth to a quarter.
 
-- `--proven PREFIX` fails the build unless every check in the functions so named is proven (`""`: all of them). The tests, which compile each function by itself, ask it of the rules for voting (`Voter.`) and of the BLS12-381 system calls (`BlsCalls.`).
+A proven check costs nothing at run time and is a statement about every run; one that is not proven stays in the program, as a check. Four options make that usable:
+
+- `--kernel PREFIX` fails the build unless every index in the functions so named carries a proof for Lean's kernel (`""`: all of them).
+- `--proven PREFIX` fails the build unless every check in the functions so named is proven, by the kernel or by `leanc`. The tests, which compile each function by itself, ask it of the rules for voting (`Voter.`), the BLS12-381 system calls (`BlsCalls.`) and the test of the proof forms (`KernelTest.`, kernel only).
 - `--unproven PREFIX` lists the checks that are not proven, by file and line, which is how code gets from mostly proven to wholly.
-- `--keep-checks` emits the proven checks all the same, with a panic of their own, so that a wrong proof would show. Every test and 300 blocks of mainnet run that way with none firing.
+- `--keep-checks` emits the proven checks all the same, with a panic of their own, so that a wrong proof, or code `leanc` compiled other than as written, would show. Every test and 300 blocks of mainnet run that way with none firing.
 
-The client is 65 KB smaller for it and a little faster (between nothing and 5% on 600 blocks of replay: the checks were cheap, well-predicted branches). What the prover does not cover: the raw loads and stores under the runtime (a few dozen lines of [`rt/Rt.lean`](rt/Rt.lean), trusted), running out of memory or stack, and `panic!` written on purpose.
+What stays trusted: that `leanc` compiles the code as Lean means it (which the tests compare against the official toolchain, and the replay against mainnet's bank hashes); that the official toolchain did check the proofs (CI); the raw loads and stores under the runtime (a few dozen lines of [`rt/Rt.lean`](rt/Rt.lean)); and running out of memory or stack, which no proof here covers.
 
 **Where `leanc` deliberately differs from Lean:**
 
@@ -1088,10 +1092,10 @@ Measured on one machine (Xeon Gold 5515+), single core unless noted. They are he
 
 | | |
 |---|---|
-| `leanc` source | about 7,800 lines of C, 1,390 of them the prover |
-| `leanc` binary | 236 KB, static, zero undefined symbols |
-| Runtime checks proven away | all of them: 2,324 array accesses, 2,497 `Nat` operations, 291 matches (the client, `--whole`) |
-| Lean in this repo | 23,520 lines: runtime 816, libraries 17,350, client 5,360 |
+| `leanc` source | about 8,000 lines of C, 1,420 of them the prover |
+| `leanc` binary | 240 KB, static, zero undefined symbols |
+| Runtime checks proven away | all of them: 1,921 array accesses (every one by Lean's kernel), 2,431 `Nat` operations, 295 matches (the client) |
+| Lean in this repo | 24,190 lines: runtime 816, libraries 17,910, client 5,460 |
 | Compiling the whole client | **about 0.1 s** |
 | `leansol` binary | **1.2 MB**, static |
 | Full build from a fresh clone | about 0.1 s |
@@ -1178,7 +1182,7 @@ Being straightforward about what this is:
 - **The compiler is not self-hosted.** Its source is C. Nothing in the build uses a C toolchain, because a prebuilt compiler is checked in, but changing the compiler does.
 - **A subset of Lean.** No type classes or higher-order functions is a real restriction; the libraries here are written around it.
 - **`Nat` is 64 bits** (overflow traps rather than wraps; see above).
-- **Young code.** The compiler has been exercised by about 23,520 lines of Lean and the test suite, not by years of users. The Ed25519 implementation is variable-time, which is fine for verifying public data and not what you want around long-lived secret keys.
+- **Young code.** The compiler has been exercised by about 24,190 lines of Lean and the test suite, not by years of users. The Ed25519 implementation is variable-time, which is fine for verifying public data and not what you want around long-lived secret keys.
 - **The network moves.** Wire formats follow agave's current gossip code; when the protocol changes, this needs to follow.
 
 ## How this relates to lean-svm
