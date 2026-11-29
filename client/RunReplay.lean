@@ -818,10 +818,12 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
     fail s!"cannot save the state in {dir}"
   else
     let log := saved.overlays[0]'(by omega)
-    Sys.sync log.fd
-    let _ ← Sys.writeFileAtomic s!"{dir}/stake-keys.bin" saved.stakeKeys
+    if log.failed || !(← Sys.sync log.fd) then
+      fail s!"cannot sync the account log in {dir}"
+    if !(← Sys.writeFileDurable s!"{dir}/stake-keys.bin" dir saved.stakeKeys) then
+      fail s!"cannot save stake keys in {dir}"
     let bank := bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ c.recent
-    if log.failed || !(← Sys.writeFileAtomic s!"{dir}/bank.bin" bank) then
+    if !(← Sys.writeFileDurable s!"{dir}/bank.bin" dir bank) then
       fail s!"cannot save the state in {dir}"
   let mut s := from_ + 1
   while s <= c.slot do
@@ -1716,7 +1718,7 @@ def main : IO Unit := do
         let mut shares := u64 final.owingFrom.size.toUInt64
         for from_ in final.owingFrom do
           shares := shares ++ u64 from_
-        if !(← Sys.writeFileAtomic s!"{dir}/stakes-{nextStakes.epoch}.bin" (stakesBytes nextStakes)) || !(← Sys.writeFileAtomic s!"{dir}/rewards.bin" (shares ++ final.owing)) then
+        if !(← Sys.writeFileDurable s!"{dir}/stakes-{nextStakes.epoch}.bin" dir (stakesBytes nextStakes)) || !(← Sys.writeFileDurable s!"{dir}/rewards.bin" dir (shares ++ final.owing)) then
           fail s!"cannot write to {dir}"
         if votes != 0 then
           announce sock votes stateDir final.manifest nextStakes.epoch

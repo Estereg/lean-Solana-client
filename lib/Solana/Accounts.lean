@@ -316,17 +316,19 @@ def reopen (dir : String) (id : Nat) (seed length : UInt64) (filling : Bool) : I
   let fd ← Sys.openFile (path dir "accounts" id) (if filling then 0x402 else 0)
   let table ← Sys.mapMemory 65536
   let mut s : Shard := ⟨table, 12, 0, seed, fd, length, Sys.isErr fd || table == 0 || (← Sys.fileSize fd) < length⟩
-  if !s.failed && filling then
-    Sys.truncate fd length
   let mut loc : UInt64 := 0
   while loc < length && !s.failed do
     let head ← Sys.readAt fd loc headerSize
-    let (entry, found) ← if head.size == headerSize then s.locate ByteArray.empty head 0 else pure (0, none_)
+    let span := (headerSize + recRest head).toUInt64
+    let (entry, found) ← if head.size == headerSize && span <= length - loc then s.locate ByteArray.empty head 0 else pure (0, none_)
     if entry == 0 then
       s := { s with failed := true }
     else
       s ← s.point entry (found == none_) (keyOf head 0) loc
-      loc := loc + (headerSize + recRest head).toUInt64
+      loc := loc + span
+  -- Do not discard the suffix until the committed prefix has been indexed successfully.
+  if !s.failed && filling && !(← Sys.truncate fd length) then
+    s := { s with failed := true }
   return s
 
 /-- Opens a filled shard for reading (there are no pending bytes then). -/
