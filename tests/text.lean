@@ -1,6 +1,7 @@
 import Encoding.Json
 import Net.Http
 import Tally
+import Fmt
 
 /-! The pure helpers behind the JSON and metrics export. -/
 
@@ -22,3 +23,7 @@ def main : IO Unit := do
     line := line ++ s!"{t.keys[i]!}x{t.counts[i]!} "
   IO.println line
   IO.println s!"braces: \{ and } survive, {1 + 1}"
+  IO.println s!"bar zero: {Fmt.bar 1 0 3 == "   "}, zero width: {Fmt.bar 1 1 0 == ""}"
+  IO.println s!"bar half: {Fmt.bar 1 2 3 == "█▌ "}, clamped: {Fmt.bar 100 10 3 == "███"}"
+  IO.println s!"bar large: {Fmt.bar 0x8000000000000000 0xFFFFFFFFFFFFFFFF 3 == "█▌ "}, full: {Fmt.bar 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF 3 == "███"}"
+  IO.println s!"bar just below full: {Fmt.bar 0xFFFFFFFFFFFFFFFE 0xFFFFFFFFFFFFFFFF 3 == "██▉"}"

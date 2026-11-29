@@ -1,4 +1,5 @@
 import Solana.Accounts
+import Solana.ReplayState
 import Crypto.Sha256
 
 /-! The accounts store: a log and a hash index, filled, closed and reopened.
@@ -113,3 +114,114 @@ def main : IO Unit := do
   IO.println s!"an account with a rent epoch: {Accounts.recRentEpoch odd}, {Accounts.recLamports odd} lamports, data intact {Accounts.recData odd == dataOf 5 0}; without: {Accounts.recRentEpoch (recordOf 3 0) == Accounts.noRent}"
   IO.println s!"damaged packing is not unpacked: {(Accounts.unpackZeros (ByteArray.empty.push 5) 0 1 6).size} {(Accounts.unpackZeros (ByteArray.empty.push 200) 0 1 6).size}"
   IO.println s!"which shard: {Accounts.shardOf (address 1) 0 16} {Accounts.shardOf (address 2) 0 16} {Accounts.shardOf (address 3) 0 16} of 16"
+  -- Replay logs reopen at the saved end; a newer, uncommitted version must not enter the index.
+  let old := recordOf 1 0
+  let newer := recordOf 1 1
+  let path := Accounts.Shard.path dir "accounts" 9
+  let fd ← Sys.openFile path 0x242
+  let wrote ← Sys.writeFully fd (old ++ newer)
+  let synced ← Sys.sync fd
+  Sys.close fd
+  IO.println s!"replay log written and synced: {wrote && synced}"
+  let committed := old.size.toUInt64
+  let readOnly ← Accounts.Shard.reopen dir 9 seed committed false
+  let (_, oldLoc) ← readOnly.locate ByteArray.empty old 0
+  IO.println s!"read-only reopen: {!readOnly.failed && (← readOnly.recordAt ByteArray.empty oldLoc) == old}, suffix preserved {(← Sys.fileSize readOnly.fd) == (old.size + newer.size).toUInt64}"
+  Sys.close readOnly.fd
+  let invalid ← Accounts.Shard.reopen dir 9 seed (committed + 1) true
+  IO.println s!"incomplete saved boundary rejected: {invalid.failed}, file preserved {(← Sys.fileSize invalid.fd) == (old.size + newer.size).toUInt64}"
+  Sys.close invalid.fd
+  let filling ← Accounts.Shard.reopen dir 9 seed committed true
+  let (entry, loc) ← filling.locate ByteArray.empty newer 0
+  let trimmed ← Sys.fileSize filling.fd
+  let indexed ← filling.point entry (loc == Accounts.none_) (Accounts.Shard.keyOf newer 0) committed
+  let flushed ← indexed.flush newer
+  Sys.close flushed.fd
+  let final ← Accounts.Shard.reopen dir 9 seed flushed.flushed false
+  let (_, finalLoc) ← final.locate ByteArray.empty newer 0
+  IO.println s!"resume trims and appends: {trimmed == committed && !flushed.failed && !final.failed && (← final.recordAt ByteArray.empty finalLoc) == newer}"
+  Sys.close final.fd
+  IO.println s!"invalid descriptor: sync {← Sys.sync 0xFFFFFFFFFFFFFFFF}, truncate {← Sys.truncate 0xFFFFFFFFFFFFFFFF 0}"
+  -- Metadata from turns beyond the saved checkpoint must not affect recovery.
+  let meta := s!"{dir}/epochs"
+  Sys.mkdir meta
+  for epoch in [1:15] do
+    Sys.unlink (ReplayState.stakesPath meta epoch.toUInt64)
+    Sys.unlink (ReplayState.rewardsPath meta epoch.toUInt64)
+  Sys.unlink s!"{meta}/rewards.bin"
+  let mut storedEpochs := true
+  for e in [2:14] do
+    let stake : Snapshot.EpochStakes := ⟨e.toUInt64, e.toUInt64 * 100, #[]⟩
+    storedEpochs := storedEpochs && (← Sys.writeFileAtomic (ReplayState.stakesPath meta e.toUInt64) (ReplayState.stakesBytes stake))
+  let initial : Array Snapshot.EpochStakes := #[⟨1, 100, #[]⟩]
+  let (restored, why) ← ReplayState.restoreStakes meta initial 12
+  IO.println s!"restore beyond eight epochs: {storedEpochs && why == "" && restored.size == 12}, future turns ignored {if h : 11 < restored.size then restored[11].epoch == 12 else false}"
+  Sys.unlink (ReplayState.stakesPath meta 5)
+  let (_, missing) ← ReplayState.restoreStakes meta initial 12
+  IO.println s!"missing epoch metadata refused: {missing != ""}"
+  let _ ← Sys.writeFileAtomic (ReplayState.stakesPath meta 5) (ReplayState.stakesBytes ⟨6, 600, #[]⟩)
+  let (_, wrong) ← ReplayState.restoreStakes meta initial 12
+  IO.println s!"wrong epoch metadata refused: {wrong != ""}"
+  let _ ← Sys.writeFileAtomic (ReplayState.stakesPath meta 5) (ByteArray.emptyWithCapacity 0)
+  let (_, incomplete) ← ReplayState.restoreStakes meta initial 12
+  IO.println s!"incomplete epoch metadata refused: {incomplete != ""}"
+  let mut reward := Wire.putU64 (Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 80) 2) 0) 1
+  for _ in [0:56] do
+    reward := reward.push 9
+  let _ ← Sys.writeFileAtomic (ReplayState.rewardsPath meta 10) reward
+  let _ ← Sys.writeFileAtomic (ReplayState.rewardsPath meta 11) ByteArray.empty
+  let savedRewards ← ReplayState.restoreRewards meta 10 1
+  IO.println s!"epoch-specific rewards restored: {savedRewards.error == "" && savedRewards.rows.size == 56}"
+  let laterRewards ← ReplayState.restoreRewards meta 11 1
+  IO.println s!"bad epoch-specific rewards refused: {laterRewards.error != ""}"
+  let _ ← Sys.writeFileAtomic s!"{meta}/rewards.bin" reward
+  let legacy ← ReplayState.restoreRewards meta 14 1
+  let ambiguous ← ReplayState.restoreRewards meta 9 1
+  IO.println s!"legacy rewards: {legacy.error == ""}, ambiguous legacy refused {ambiguous.error != ""}"
+  -- Bank checkpoints select their own stake-key generation, even if a later write was interrupted.
+  let banks := s!"{dir}/banks"
+  Sys.mkdir banks
+  Sys.unlink s!"{banks}/bank.bin"
+  Sys.unlink s!"{banks}/stake-keys.bin"
+  for slot in [10:14] do
+    Sys.unlink (ReplayState.keysPath banks slot.toUInt64)
+  let mut suffix := ByteArray.emptyWithCapacity 2136
+  for _ in [0:2136] do
+    suffix := suffix.push 0
+  let bank1 := Wire.putU64 ReplayState.legacyBankMagic 10 ++ suffix
+  let bank2 := Wire.putU64 ReplayState.bankMagic 10 ++ suffix
+  let bank3 := Wire.putU64 ReplayState.bankMagic 11 ++ suffix
+  let oldKeys := address 1
+  let newKeys := address 2 ++ address 3
+  let legacyWritten ← Sys.writeFileDurable s!"{banks}/bank.bin" banks bank1
+  let keysWritten ← Sys.writeFileDurable s!"{banks}/stake-keys.bin" banks oldKeys
+  let legacyKeys ← ReplayState.restoreKeys banks bank1
+  IO.println s!"legacy bank and keys: {legacyWritten && keysWritten && legacyKeys.ok && legacyKeys.data == oldKeys}"
+  let migrated ← ReplayState.writeCheckpoint banks bank2 oldKeys
+  let saved2 ← ReplayState.read s!"{banks}/bank.bin" 16384
+  let keys2 ← ReplayState.restoreKeys banks saved2.data
+  IO.println s!"V1 to V2 migration: {migrated && saved2.ok && saved2.data == bank2 && keys2.ok && keys2.data == oldKeys}"
+  let interrupted ← Sys.writeFileDurable (ReplayState.keysPath banks 11) banks newKeys
+  let oldBank ← ReplayState.read s!"{banks}/bank.bin" 16384
+  let oldRestored ← ReplayState.restoreKeys banks oldBank.data
+  IO.println s!"unpublished keys ignored: {interrupted && oldRestored.ok && oldRestored.data == oldKeys}"
+  let same ← ReplayState.writeCheckpoint banks bank2 oldKeys
+  let changed ← ReplayState.writeCheckpoint banks bank2 newKeys
+  IO.println s!"same-slot checkpoint: {same}, changed keys refused {!changed}"
+  let advanced ← ReplayState.writeCheckpoint banks bank3 newKeys
+  let saved3 ← ReplayState.read s!"{banks}/bank.bin" 16384
+  let keys3 ← ReplayState.restoreKeys banks saved3.data
+  let removed ← ReplayState.read (ReplayState.keysPath banks 10) 128
+  IO.println s!"new bank committed: {advanced && saved3.ok && saved3.data == bank3 && keys3.ok && keys3.data == newKeys}, old generation removed {removed.missing}"
+  let backwards ← ReplayState.writeCheckpoint banks bank2 oldKeys
+  IO.println s!"older bank refused: {!backwards}"
+  let emptyBank := Wire.putU64 ReplayState.bankMagic 12 ++ suffix
+  let emptyWritten ← ReplayState.writeCheckpoint banks emptyBank ByteArray.empty
+  let emptyKeys ← ReplayState.restoreKeys banks emptyBank
+  IO.println s!"empty stake keys accepted: {emptyWritten && emptyKeys.ok && emptyKeys.data.size == 0}"
+  Sys.unlink (ReplayState.keysPath banks 12)
+  let gone ← ReplayState.restoreKeys banks emptyBank
+  IO.println s!"missing stake keys refused: {!gone.ok}"
+  let _ ← Sys.writeFileDurable (ReplayState.keysPath banks 12) banks (ByteArray.empty.push 1)
+  let malformed ← ReplayState.restoreKeys banks emptyBank
+  IO.println s!"partial stake key refused: {!malformed.ok}"

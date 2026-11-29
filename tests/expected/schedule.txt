@@ -24,3 +24,6 @@ epoch 346436, stake i³:  H2bw3Y2AjxJyK7smy1ZBB4LJ7MY3i9bPQM3YdAChAww2
 epoch 454357, stake i²:  7KwK44Y7V3GzJLN8aGZtM8EEfAYmRvaiDyKYV6jg4MQn
                expected: 7KwK44Y7V3GzJLN8aGZtM8EEfAYmRvaiDyKYV6jg4MQn
 listed twice: 2 validators; nobody staked: 0 slots drawn
+table 0: 104 BnfJEGYyBTzwFFtwHnFRxAxUCKZXE9YGGtr2GC39wXBw
+table 1: 104 BvWAq3WtVdNfwro7VeCNQuS6WmcyDY4UnSzn9rQK49sD
+table 2: 104 Cs7fuj3VsmqMydGmSALqEdQoQTfk8LUBwiVJibLybvJE

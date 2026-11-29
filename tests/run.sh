@@ -7,9 +7,25 @@
 #   tests/run.sh            run the suite (needs only build/leanc)
 #   tests/run.sh --oracle   additionally re-run each test under the official
 #                           toolchain (needs `lake` on PATH) and compare
+# Each command has a deadline in seconds: TEST_TIMEOUT_SECONDS (300 by
+# default) for compilation/native execution, LEAN_TIMEOUT_SECONDS (1800)
+# for the official Lean runner. GNU timeout is required.
 set -u
 cd "$(dirname "$0")/.."
 LEANC=build/leanc
+TEST_TIMEOUT_SECONDS=${TEST_TIMEOUT_SECONDS:-300}
+LEAN_TIMEOUT_SECONDS=${LEAN_TIMEOUT_SECONDS:-1800}
+for limit in "$TEST_TIMEOUT_SECONDS" "$LEAN_TIMEOUT_SECONDS"; do
+  case "$limit" in
+    *[!0-9]*|'') echo "test timeouts must be positive integer seconds" >&2; exit 2 ;;
+  esac
+  if ! [ "$limit" -gt 0 ] 2>/dev/null; then
+    echo "test timeouts must be positive integer seconds" >&2; exit 2
+  fi
+done
+if ! command -v timeout >/dev/null 2>&1; then
+  echo "GNU timeout is required by tests/run.sh" >&2; exit 2
+fi
 ORACLE=0
 [ "${1:-}" = "--oracle" ] && ORACLE=1
 # Tests that use raw syscalls only exist as machine code: the official
@@ -24,10 +40,10 @@ fail=0
 for src in tests/*.lean; do
   name=$(basename "$src" .lean)
   bin=build/tests/$name
-  if ! $LEANC $PROVEN -I rt -I lib -o "$bin" "$src" 2> build/tests/$name.err; then
-    echo "FAIL  $name (does not compile)"; cat build/tests/$name.err; fail=$((fail + 1)); continue
+  if ! timeout --kill-after=5s "$TEST_TIMEOUT_SECONDS" $LEANC $PROVEN -I rt -I lib -o "$bin" "$src" 2> build/tests/$name.err; then
+    echo "FAIL  $name (compilation failed or timed out)"; cat build/tests/$name.err; fail=$((fail + 1)); continue
   fi
-  "$bin" > build/tests/$name.out 2> build/tests/$name.stderr
+  timeout --kill-after=5s "$TEST_TIMEOUT_SECONDS" "$bin" > build/tests/$name.out 2> build/tests/$name.stderr
   code=$?
   if [ "$name" = panic ]; then
     if [ $code -eq 101 ] && grep -q "index out of bounds (line 7)" build/tests/$name.stderr &&
@@ -47,7 +63,10 @@ for src in tests/*.lean; do
     case " $NATIVE_ONLY " in
     *" $name "*) note=" (native only)" ;;
     *)
-      if lake env lean --run "$src" 2>/dev/null | cmp -s - tests/expected/$name.txt; then
+      if ! timeout --kill-after=5s "$LEAN_TIMEOUT_SECONDS" lake env lean --run "$src" > build/tests/$name.oracle.out 2> build/tests/$name.oracle.err; then
+        echo "FAIL  $name (official Lean failed or timed out)"; cat build/tests/$name.oracle.err
+        fail=$((fail + 1)); continue
+      elif cmp -s build/tests/$name.oracle.out tests/expected/$name.txt; then
         note=" (official Lean agrees)"
       else
         echo "FAIL  $name (official Lean output differs from tests/expected/$name.txt)"

@@ -10,6 +10,7 @@ import Solana.LtHash
 import Solana.LeaderSchedule
 import Solana.Alpenglow
 import Solana.Epoch
+import Solana.ReplayState
 import RunBlock
 
 /-!
@@ -53,6 +54,7 @@ def usage : String :=
   "  --follow       after a block whose hash differs, continue from the block's own hash\n" ++
   "  --timing       say where each block's time went\n" ++
   "  --interpret    run every program with the interpreter, none as machine code\n" ++
+  "  --jit-mib N    maximum executable JIT memory in MiB (default 1024; 0 = interpreter only)\n" ++
   "  --signatures N check every transaction's signatures, in N other processes, and every footer's\n" ++
   "                 certificate (default 3; 0 = not at all). Not with --live, whose blocks were verified\n" ++
   "                 by whoever saved them and whose certificates are checked as they are relied on\n" ++
@@ -750,24 +752,6 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
     data := data.set 80 0 h.right
   return (writes.push { record with data := data }, created)
 
-/-- An epoch's stakes as `turn` worked them out, for a file: the epoch, the total, and for each validator
-its vote account, identity, stake, commission, BLS key and fee collector (160 bytes). -/
-def stakesBytes (e : Snapshot.EpochStakes) : ByteArray := Id.run do
-  let mut b := u64 e.epoch ++ u64 e.total
-  for v in e.voters do
-    b := b ++ v.vote ++ v.node ++ u64 v.stake ++ u64 v.commission ++ v.bls ++ v.collector
-  return b
-
-def stakesOfBytes (b : ByteArray) : Snapshot.EpochStakes := Id.run do
-  let mut voters : Array Snapshot.Voter := Array.emptyWithCapacity (b.size / 160)
-  for k in [0:(b.size - 16) / 160] do
-    let o := 16 + 160 * k
-    voters := voters.push ⟨b.extract o (o + 32), b.extract (o + 32) (o + 64), Wire.u64 b (o + 64), b.extract (o + 80) (o + 128),
-      b.extract (o + 128) (o + 160), Wire.u64 b (o + 72)⟩
-  return ⟨Wire.u64 b 0, Wire.u64 b 8, voters⟩
-
-def bankMagic : ByteArray := "LSBANK01".toUTF8
-
 /-- The chain as of one block: what the bank carries from block to block, the accounts aside. Executing a
 block (`step`) makes a new one from its parent's and changes nothing else, so that the chain of a block
 not yet final can be dropped. Its accounts are those of the final world, under what each block since the
@@ -809,7 +793,7 @@ def epochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
 /-- Saves the state as of the final chain `c` for a later run to go on from: the changed accounts to the
 log, then `bank.bin` beside it (a tag, the slot, the length of the log, the bank hash, the blockhash, the
 lattice hash, the supply, the block height, the recent blockhashes), which is what makes the log's new end
-count; before it `stake-keys.bin`, the stake accounts met since the snapshot. (An epoch's turn leaves two
+count; before it a slot-specific file of the stake accounts met since the snapshot. (An epoch's turn leaves two
 more files there: the stakes it worked out, and the rewards being paid.) The blocks executed since `from_`
 are no longer needed. This survives the process being killed at any moment. -/
 def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain) : IO World := do
@@ -818,10 +802,10 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
     fail s!"cannot save the state in {dir}"
   else
     let log := saved.overlays[0]'(by omega)
-    Sys.sync log.fd
-    let _ ← Sys.writeFileAtomic s!"{dir}/stake-keys.bin" saved.stakeKeys
-    let bank := bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ c.recent
-    if log.failed || !(← Sys.writeFileAtomic s!"{dir}/bank.bin" bank) then
+    if log.failed || !(← Sys.sync log.fd) then
+      fail s!"cannot sync the account log in {dir}"
+    let bank := ReplayState.bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ c.recent
+    if !(← ReplayState.writeCheckpoint dir bank saved.stakeKeys) then
       fail s!"cannot save the state in {dir}"
   let mut s := from_ + 1
   while s <= c.slot do
@@ -1326,7 +1310,7 @@ def announce (sock : UInt64) (port : UInt16) (stateDir : String) (m : Snapshot.M
 
 /-- How the executor is going, for the node to show (see `Export.json`). -/
 def status (slot executed certified tip savedSlot : UInt64) (stopped : Bool) : IO ByteArray := do
-  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}}".toUTF8
+  return s!"\{\"slot\": {slot}, \"executed\": {executed}, \"certificates\": {certified}, \"behind\": {if tip > slot then tip - slot else 0}, \"savedSlot\": {savedSlot}, \"jitBytes\": {← Rt.codeMemory}, \"at\": {← Sys.nowMs}, \"stopped\": {stopped}}".toUTF8
 
 def main : IO Unit := do
   let args ← RunProgram.args
@@ -1346,6 +1330,7 @@ def main : IO Unit := do
   -- say where each block's time went
   let mut timing := false
   let mut interpret := false
+  let mut jitMiB : UInt64 := 1024
   let mut checkers := 3
   let mut trace := Sbpf.notFound
   let mut cap : UInt64 := 0
@@ -1395,6 +1380,13 @@ def main : IO Unit := do
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
         count := RunBlock.number v
+      else if a == "--jit-mib" then
+        match RunProgram.number v with
+        | some n =>
+          if n > 65536 then
+            fail "--jit-mib must be between 0 and 65536"
+          jitMiB := n
+        | none => fail "--jit-mib must be between 0 and 65536"
       else if a == "--trace" then
         trace := (RunBlock.number v).toNat
       else if a == "--cap" then
@@ -1406,10 +1398,21 @@ def main : IO Unit := do
       i := i + 2
   if stateDir == "" || blocksDir == "" then
     fail usage
+  interpret := interpret || jitMiB == 0
+  Rt.setCodeBudget (if interpret then 0 else jitMiB * 1048576)
   if live then
     checkers := 0
   else if count == 0 then
     count := 1
+  -- Hold a shared snapshot lock and serialize all replay writers (live and offline).
+  -- Workers inherit the descriptors, so a dying parent cannot release them while workers remain.
+  let stateLock ← Sys.lockDirectory stateDir false
+  if Sys.isErr stateLock then
+    fail s!"cannot lock snapshot store {stateDir}"
+  Sys.mkdir s!"{stateDir}/replay"
+  let replayLock ← Sys.lockDirectory s!"{stateDir}/replay" true
+  if Sys.isErr replayLock then
+    fail s!"cannot lock replay store {stateDir}/replay (another replay may be running)"
   -- ---- the processes that check signatures, started before there is much to copy
   let mut askChecker : Array UInt64 := Array.emptyWithCapacity checkers
   let mut hearChecker : Array UInt64 := Array.emptyWithCapacity checkers
@@ -1473,10 +1476,18 @@ def main : IO Unit := do
         recent := recent ++ manifest.queue.extract (56 * k) (56 * k + 32)
   let dir := s!"{stateDir}/{if live then "live" else "replay"}"
   Sys.mkdir dir
-  let saved ← Sys.readFile s!"{stateDir}/live/bank.bin" 16384
-  let resumed := (live || resume) && saved.size >= 2152 && saved.extract 0 8 == bankMagic
+  let savedRead ← if live || resume then ReplayState.read s!"{stateDir}/live/bank.bin" 16384 else pure ⟨ByteArray.empty, false, true⟩
+  if !savedRead.ok && !savedRead.missing then
+    fail s!"cannot read {stateDir}/live/bank.bin"
+  let saved := savedRead.data
+  let resumed := savedRead.ok
   if resume && !resumed then
     fail s!"{stateDir}/live holds no saved state"
+  if resumed && (!ReplayState.validBank saved || Wire.u64 saved 8 < manifest.slot) then
+    fail s!"invalid saved bank in {stateDir}/live"
+  let savedKeys ← if resumed then ReplayState.restoreKeys s!"{stateDir}/live" saved else pure ⟨ByteArray.empty, true, false⟩
+  if !savedKeys.ok then
+    fail s!"cannot restore stake keys in {stateDir}/live"
   -- (the log of changes: the one --live keeps, or a new one, over that one if resuming)
   let written ← if live && resumed then Accounts.Shard.reopen s!"{stateDir}/live" 0 seed (Wire.u64 saved 16) live
     else Accounts.Shard.create dir 0 seed
@@ -1494,31 +1505,24 @@ def main : IO Unit := do
     supply := Wire.u64 saved 2136
     height := Wire.u64 saved 2144
     recent := saved.extract 2152 saved.size
-  let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+  let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, savedKeys.data⟩
   -- the stake rewards of the epoch that ended, while they are being paid (see `turn`)
   let mut owing := ByteArray.empty
   let mut owingFrom : Array UInt64 := Array.emptyWithCapacity 0
   if resumed then
-    let keys ← Sys.readFile s!"{stateDir}/live/stake-keys.bin" 0x10000000
-    world := { world with stakeKeys := keys }
     -- the stakes of epochs the snapshot did not know, and rewards still being paid
-    let mut known := manifest.epochStakes
-    let mut newest : UInt64 := 0
-    for e in known do
-      if e.epoch > newest then
-        newest := e.epoch
-    for _ in [0:8] do
-      let more ← Sys.readFile s!"{stateDir}/live/stakes-{newest + 1}.bin" 0x1000000
-      if more.size >= 16 then
-        known := known.push (stakesOfBytes more)
-        newest := newest + 1
+    let savedEpoch := epochOf manifest slot
+    let (known, why) ← ReplayState.restoreStakes s!"{stateDir}/live" manifest.epochStakes (savedEpoch + 1)
+    if why != "" then
+      fail why
     manifest := { manifest with epochStakes := known }
-    if Wire.u8 (← world.get Sbpf.epochRewardsSysvar).data 80 == 1 then
-      let file ← Sys.readFile s!"{stateDir}/live/rewards.bin" 0x10000000
-      let shares := (Wire.u64 file 0).toNat
-      for k in [0:shares] do
-        owingFrom := owingFrom.push (Wire.u64 file (8 + 8 * k))
-      owing := file.extract (8 + 8 * shares) file.size
+    let rewardRecord := (← world.get Sbpf.epochRewardsSysvar).data
+    if Wire.u8 rewardRecord 80 == 1 then
+      let rewards ← ReplayState.restoreRewards s!"{stateDir}/live" savedEpoch (Wire.u64 rewardRecord 8)
+      if rewards.error != "" then
+        fail rewards.error
+      owingFrom := rewards.starts
+      owing := rewards.rows
   let machine := { Sbpf.Machine.create ⟨0, 0, 0, 0, 0⟩ 200000 with interpret := interpret }
   -- the last block known to be final, and the blocks executed since that are not yet known to be
   let mut final : Chain := ⟨slot, ByteArray.empty, 0, ByteArray.empty, bankHash, sum, latest, recent, supply, height, machine, manifest,
@@ -1716,7 +1720,7 @@ def main : IO Unit := do
         let mut shares := u64 final.owingFrom.size.toUInt64
         for from_ in final.owingFrom do
           shares := shares ++ u64 from_
-        if !(← Sys.writeFileAtomic s!"{dir}/stakes-{nextStakes.epoch}.bin" (stakesBytes nextStakes)) || !(← Sys.writeFileAtomic s!"{dir}/rewards.bin" (shares ++ final.owing)) then
+        if !(← Sys.writeFileDurable (ReplayState.stakesPath dir nextStakes.epoch) dir (ReplayState.stakesBytes nextStakes)) || !(← Sys.writeFileDurable (ReplayState.rewardsPath dir (epochOf final.manifest final.slot)) dir (shares ++ final.owing)) then
           fail s!"cannot write to {dir}"
         if votes != 0 then
           announce sock votes stateDir final.manifest nextStakes.epoch

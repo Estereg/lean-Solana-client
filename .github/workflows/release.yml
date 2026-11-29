@@ -1,40 +1,71 @@
 name: release
 
-# Pushing a tag like v0.1.0 builds the client and publishes it as a release.
+# Exercise packaging on changes to this workflow without publishing a release.
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  validation:
+    uses: ./.github/workflows/ci.yml
+
+  package:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: make
-      - run: make test
-      - name: package
+        with:
+          persist-credentials: false
+      - run: make CC=/bin/false
+      - run: make verify-seed
+      - name: verify and package the actual release binary
         run: |
+          cmp build/leansol build/leansol.from-seed
           mkdir dist
           cp build/leansol dist/leansol-x86_64-linux
-          (cd dist && sha256sum leansol-x86_64-linux > SHA256SUMS)
+          (cd dist && sha256sum leansol-x86_64-linux > SHA256SUMS && sha256sum -c SHA256SUMS)
           cat dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86-64
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [validation, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-x86-64
+          path: dist
+      - name: verify packaged checksum
+        run: cd dist && sha256sum -c SHA256SUMS
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           cat > notes.md <<NOTES
-          A single static binary for Linux on x86-64. No dependencies, nothing to install:
+          A single static binary for Linux on x86-64. Verify its checksum before running it:
 
               curl -LO https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/leansol-x86_64-linux
+              curl -LO https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/SHA256SUMS
+              sha256sum -c SHA256SUMS
               chmod +x leansol-x86_64-linux
-              ./leansol-x86_64-linux
+              ./leansol-x86_64-linux --help
 
-          The build is reproducible: \`make && sha256sum build/leansol\` on this tag prints the hash below.
+          The packaged binary matches the output of the checked-in seed and the compiler built from source.
 
               $(cat dist/SHA256SUMS)
           NOTES
           gh release create "$GITHUB_REF_NAME" dist/leansol-x86_64-linux dist/SHA256SUMS \
-            --title "$GITHUB_REF_NAME" --notes-file notes.md
+            --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md

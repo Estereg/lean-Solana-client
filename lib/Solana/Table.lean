@@ -21,6 +21,8 @@ namespace Set64
 def create (cap : Nat) : Set64 := ⟨Array.replicate cap 0, 0⟩
 
 def contains (s : Set64) (k : UInt64) : Bool := Id.run do
+  if k == 0 then
+    return false
   let mut i := k.toNat
   for h : _j in [0:s.slots.size] do
     i := i &&& (s.slots.size - 1)
@@ -34,6 +36,8 @@ def contains (s : Set64) (k : UInt64) : Bool := Id.run do
 
 /-- Adds `k`. The caller keeps the set at most half full. -/
 def insert (s : Set64) (k : UInt64) : Set64 := Id.run do
+  if k == 0 then
+    return s
   let ⟨slots, count⟩ := s
   let mut i := k.toNat
   for h : _j in [0:slots.size] do
@@ -88,6 +92,8 @@ def capacity (n : Nodes) : Nat := n.index.size / 2
 
 /-- Row of the node whose key is `b[o .. o + 32)`, or `notFound`. -/
 def find (n : Nodes) (b : ByteArray) (o : Nat) : Nat := Id.run do
+  if b.size < 32 || o > b.size - 32 then
+    return notFound
   let mut i := (Wire.u64 b o).toNat
   for h : _j in [0:n.index.size] do
     i := i &&& (n.index.size - 1)
@@ -101,7 +107,7 @@ def find (n : Nodes) (b : ByteArray) (o : Nat) : Nat := Id.run do
 
 /-- Where a row's field lies in `info`: past its end if there is no such row. -/
 def cell (info : Array UInt64) (row field : Nat) : Nat :=
-  if row < info.size && field < info.size then row * fields + field else info.size
+  if row < info.size / fields && field < fields then row * fields + field else info.size
 
 /-- A field of a row; zero if there is no such row. -/
 def get (n : Nodes) (row field : Nat) : UInt64 :=
@@ -115,6 +121,8 @@ def set (n : Nodes) (row field : Nat) (v : UInt64) : Nodes :=
 
 /-- Appends a row for a key that is not present. A full table is left as it is. -/
 def append (n : Nodes) (b : ByteArray) (o : Nat) : Nodes := Id.run do
+  if n.count >= n.capacity || b.size < 32 || o > b.size - 32 then
+    return n
   let ⟨index, keys, info, count⟩ := n
   let mut i := (Wire.u64 b o).toNat
   for h : _j in [0:index.size] do
@@ -123,7 +131,7 @@ def append (n : Nodes) (b : ByteArray) (o : Nat) : Nodes := Id.run do
       let mut info := info
       for _ in [0:fields] do
         info := info.push 0
-      let key := if o < b.size then b.extract o (o + 32) else ByteArray.empty
+      let key := b.extract o (o + 32)
       let next := count.toUInt64 + 1
       return ⟨index.set i next (Wire.masked h.upper), keys ++ key, info, next.toNat⟩
     i := i + 1

@@ -10,7 +10,7 @@
 #   make && examples/amm.sh
 set -eu
 cd "$(dirname "$0")/.."
-RUN="${LEANSOL:-build/leansol} run"
+RUN="${LEANSOL:-build/leansol}"
 P=tests/programs
 TOKEN=TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
 TOKEN22=TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb
@@ -18,18 +18,32 @@ TOKEN22=TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb
 addr()  { printf %s "$1" | sha256sum | cut -c1-64; }    # the stand-in address `leansol run` gives a name
 zeros() { printf "%0$(( $1 * 2 ))d" 0; }
 le64()  { printf '%016x' "$1" | fold -w2 | tac | tr -d '\n'; }
-data()  { awk -v n="$1" '$1 == "account" && $2 == n { print $6 }'; }   # one account's data from a run
+data() {
+  awk -v n="$1" '
+    $1 == "account" && $2 == n {
+      if ($5 != "data" || $6 !~ /^[[:xdigit:]]+$/ || length($6) % 2 != 0) bad = 1
+      value = $6
+      count++
+    }
+    END { if (bad || count != 1) exit 1; print value }
+  ' || { echo "missing or invalid account data: $1" >&2; return 1; }
+}
+run_data() {
+  name=$1; shift
+  result=$("$RUN" run "$@") || return
+  printf '%s\n' "$result" | data "$name"
+}
 
 # --- two mints: A (6 decimals) under Token, B (9 decimals) under Token-2022.  InitializeMint2 = 20
-mintA=$($RUN $P/pinocchio_token_program.so --program-id $TOKEN --full --data "1406$(addr payer)00" \
-          --account "mintA:program:10000000:$(zeros 82):w" | data mintA)
-mintB=$($RUN $P/spl_token_2022-10.0.0.so --program-id $TOKEN22 --full --data "1409$(addr payer)00" \
-          --account "mintB:program:10000000:$(zeros 82):w" | data mintB)
+mintA=$(run_data mintA $P/pinocchio_token_program.so --program-id $TOKEN --full --data "1406$(addr payer)00" \
+          --account "mintA:program:10000000:$(zeros 82):w")
+mintB=$(run_data mintB $P/spl_token_2022-10.0.0.so --program-id $TOKEN22 --full --data "1409$(addr payer)00" \
+          --account "mintB:program:10000000:$(zeros 82):w")
 
 # --- token accounts: the user's and the pool's, for each token.  InitializeAccount3 = 18
 open() {  # open NAME OWNER PROGRAM.so PROGRAM-ID MINT-NAME MINT-DATA
-  $RUN "$3" --program-id "$4" --full --data "12$(addr "$2")" \
-    --account "$1:program:10000000:$(zeros 165):w" --account "$5:program:10000000:$6" | data "$1"
+  run_data "$1" "$3" --program-id "$4" --full --data "12$(addr "$2")" \
+    --account "$1:program:10000000:$(zeros 165):w" --account "$5:program:10000000:$6"
 }
 userA=$(open userA user $P/pinocchio_token_program.so $TOKEN mintA "$mintA")
 vaultA=$(open vaultA pool-authority $P/pinocchio_token_program.so $TOKEN mintA "$mintA")
@@ -37,20 +51,20 @@ userB=$(open userB user $P/spl_token_2022-10.0.0.so $TOKEN22 mintB "$mintB")
 vaultB=$(open vaultB pool-authority $P/spl_token_2022-10.0.0.so $TOKEN22 mintB "$mintB")
 
 # --- mint 2,000,000 of each to the user.  MintTo = 7; the mint authority signs
-out=$($RUN $P/pinocchio_token_program.so --program-id $TOKEN --full --data "07$(le64 2000000)" \
+out=$("$RUN" run $P/pinocchio_token_program.so --program-id $TOKEN --full --data "07$(le64 2000000)" \
         --account "mintA:program:10000000:$mintA:w" --account "userA:program:10000000:$userA:w" --account payer:system:1::s)
-mintA=$(echo "$out" | data mintA); userA=$(echo "$out" | data userA)
-out=$($RUN $P/spl_token_2022-10.0.0.so --program-id $TOKEN22 --full --data "07$(le64 2000000)" \
+mintA=$(printf '%s\n' "$out" | data mintA); userA=$(printf '%s\n' "$out" | data userA)
+out=$("$RUN" run $P/spl_token_2022-10.0.0.so --program-id $TOKEN22 --full --data "07$(le64 2000000)" \
         --account "mintB:program:10000000:$mintB:w" --account "userB:program:10000000:$userB:w" --account payer:system:1::s)
-mintB=$(echo "$out" | data mintB); userB=$(echo "$out" | data userB)
+mintB=$(printf '%s\n' "$out" | data mintB); userB=$(printf '%s\n' "$out" | data userB)
 
 # --- the pool: instruction 0 = init (bump, decimals of A and B, fee in basis points)
-pool=$($RUN $P/amm.so --full --data "00ff06091e00" --account "pool:program:10000000:$(zeros 120):w" \
-         --account "vaultA:$TOKEN:10000000:$vaultA" --account "vaultB:$TOKEN22:10000000:$vaultB" | data pool)
+pool=$(run_data pool $P/amm.so --full --data "00ff06091e00" --account "pool:program:10000000:$(zeros 120):w" \
+         --account "vaultA:$TOKEN:10000000:$vaultA" --account "vaultB:$TOKEN22:10000000:$vaultB")
 
 # --- add liquidity: instruction 1 = amounts of A and B, minimum shares. The AMM calls both token programs.
 echo "\$ leansol run amm.so --program Token=… --program Token-2022=… --data 01… (add 1,000,000 A + 1,000,000 B)"
-$RUN $P/amm.so --program $TOKEN=$P/pinocchio_token_program.so --program $TOKEN22=$P/spl_token_2022-10.0.0.so \
+"$RUN" run $P/amm.so --program $TOKEN=$P/pinocchio_token_program.so --program $TOKEN22=$P/spl_token_2022-10.0.0.so \
   --data "01$(le64 1000000)$(le64 1000000)$(le64 999999)" \
   --account user:system:1000000000::s \
   --account "pool:program:10000000:$pool:w" \
