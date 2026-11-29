@@ -1,0 +1,267 @@
+G1 x = 0: not on the curve
+G1 x = 1: not on the curve
+G1 x = 2: not on the curve
+G1 x = 3: not on the curve
+G1 x = 7: not on the curve
+G2 x = 0 + 0u: not on the curve
+G2 x = 1 + 0u: not on the curve
+G2 x = 3 + 0u: not on the curve
+G1_VALIDATE_RANDOM_VALID: 0 | 0
+G1_VALIDATE_INFINITY_VALID: 0 | 0
+G1_VALIDATE_GENERATOR_VALID: 0 | 0
+G2_VALIDATE_RANDOM_VALID: 0 | 0
+G2_VALIDATE_INFINITY_VALID: 0 | 0
+G1_VALIDATE_NOT_ON_CURVE_INVALID: 1 | 1
+G1_VALIDATE_FIELD_X_EQ_P_INVALID: 1 | 1
+G2_VALIDATE_NOT_ON_CURVE_INVALID: 1 | 1
+G2_VALIDATE_FIELD_X_EQ_P_INVALID: 1 | 1
+G1_DECOMPRESS_RANDOM: 0 1f5009508347c1f635e97461 | 0 df8a805108b3537785227aab
+G1_DECOMPRESS_INFINITY: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G1_DECOMPRESS_GENERATOR: 0 b1fbe330769a11acc36fc723 | 0 3489129374873f0f8ddec1b3
+G1_DECOMPRESS_RANDOM_INVALID_CURVE: 1 | 1
+G1_DECOMPRESS_FIELD_TOO_LARGE_INVALID: 1 | 1
+G2_DECOMPRESS_RANDOM: 0 0a0aeb17acbf5948c3b95de1 | 0 91fda6d25289ae3fbb33874e
+G2_DECOMPRESS_INFINITY: 0 6ab9df68f5f5ea3de6b89c5f | 0 3aecd0c8efdcb54c4fc20288
+G2_DECOMPRESS_GENERATOR: 0 5600a07e0e726945a5fa5968 | 0 2c4f07116f46a2f8ebed97b2
+G2_DECOMPRESS_RANDOM_INVALID_CURVE: 1 | 1
+G2_DECOMPRESS_FIELD_TOO_LARGE_INVALID: 1 | 1
+G1_ADD_RANDOM: 0 6d31f13ec12cdd95e84c3880 | 0 664832607e7cc55e9a0cf830
+G1_ADD_DOUBLING: 0 a367689547a28c8680e5b2f7 | 0 d74270968cf7e72fa6c43683
+G1_ADD_P_PLUS_INF: 0 52e3ccf15b54f554b56eeadc | 0 4a5287b758e6e39c19956947
+G1_ADD_INF_PLUS_INF: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G2_ADD_RANDOM: 0 abbad1ce8dd3abbb6b80e1b4 | 0 9224e579d434bb1f251e7f42
+G2_ADD_DOUBLING: 0 1c603c560712c90412858e5f | 0 94e9093768704a72b95c3e38
+G2_ADD_P_PLUS_INF: 0 3542696cdc83f4b74fde607f | 0 7929c1d99a6a437a616ee9f9
+G2_ADD_INF_PLUS_INF: 0 6ab9df68f5f5ea3de6b89c5f | 0 3aecd0c8efdcb54c4fc20288
+G1_SUB_RANDOM: 0 6cf0fddd4df5b4e7aa5b14fd | 0 7bc3d150febe2755bb0597c5
+G1_SUB_P_MINUS_P: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G1_SUB_INF_MINUS_P: 0 82b95ae8e8c713fb1f0de947 | 0 ae0c6590da9494d82839e027
+G1_SUB_P_MINUS_INF: 0 0221d66107b0f27016508557 | 0 d5c307612712620fed41beab
+G2_SUB_RANDOM: 0 04f2f6785e9567bab9c9578e | 0 75be3ca7c082bde69d38b212
+G2_SUB_P_MINUS_P: 0 6ab9df68f5f5ea3de6b89c5f | 0 3aecd0c8efdcb54c4fc20288
+G2_SUB_INF_MINUS_P: 0 7382fc8ee416c52d6161004b | 0 0e03d452f37db5398f0390d2
+G2_SUB_P_MINUS_INF: 0 69efc1cdfe16c5c54125e297 | 0 3e69d42b7ca324d669480461
+G1_MUL_RANDOM: 0 f53b0369e1521208cc1438da | 0 6e22daf93903753dd22cb56d
+G1_MUL_SCALAR_ZERO: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G1_MUL_SCALAR_ONE: 0 4708926d000d2da9c2262521 | 0 03d431d23ad32beb034fd6e8
+G1_MUL_SCALAR_MINUS_ONE: 0 54484643d4deb548284fbcc5 | 0 ae14156d68fd1c4fa2f4a1c0
+G1_MUL_POINT_INFINITY: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G2_MUL_RANDOM: 0 8635a733f2b2709c90a11493 | 0 8ecaf3bc3e0b8b8c00f3265c
+G2_MUL_SCALAR_ZERO: 0 6ab9df68f5f5ea3de6b89c5f | 0 3aecd0c8efdcb54c4fc20288
+G2_MUL_SCALAR_ONE: 0 5c4b847ef93ee420846c4b61 | 0 23a24002261335983de9fb9b
+G2_MUL_SCALAR_MINUS_ONE: 0 32735d361d12e1ae184ba1e1 | 0 41a2592e5de72919fab23374
+G2_MUL_POINT_INFINITY: 0 6ab9df68f5f5ea3de6b89c5f | 0 3aecd0c8efdcb54c4fc20288
+PAIRING_IDENTITY: 0 42735697fee1e7fd3a011304 | 0 e66f477da53c586d52e4df71
+PAIRING_ONE_PAIR: 0 b0775ed104a17c69806b37cc | 0 911dce8dae1550c292c0c0f0
+PAIRING_TWO_PAIRS: 0 3a598be7b1722226600628aa | 0 4acab2731c3b1366f241d476
+PAIRING_THREE_PAIRS: 0 14ec73d31908dd5b0f35c9e3 | 0 0037820c0f3a777afff3b7b1
+PAIRING_BILINEARITY_IDENTITY: 0 42735697fee1e7fd3a011304 | 0 e66f477da53c586d52e4df71
+G1 k0 G: 0 ad72184aba4f60e4c3112585 | 0 85a03762bb5e08ba9c2c75dc
+G2 k0 G: 0 48e544293dcacab994e4d405 | 0 7458921a11c78fd5e74150c4
+G1 k0 G compressed: 0 954f4f48560924917d3940d6 | 0 4165d5ad3818f4331e346b3d
+G1 k0 G compressed, other y: 0 ad72184aba4f60e4c3112585 | 0 85a03762bb5e08ba9c2c75dc
+G2 k0 G compressed: 0 28a24999fb273541582ecea2 | 0 fbfa82e447829ab5d8221706
+G2 k0 G compressed, other y: 0 48e544293dcacab994e4d405 | 0 7458921a11c78fd5e74150c4
+G1 k0 G + G: 0 a379b9d387602d67c7ee4b72 | 0 b341c1fb25e174f9d315de4a
+G1 k0 G + itself: 0 64583932d64a5fcfa82c0118 | 0 d8dcf4477a58984ad1b3da0c
+G1 G - k0 G: 0 6f102c5aed2d140035e4f9c6 | 0 cba57a64e25fb555f436ef7b
+G1 k0 G - itself: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G1 k0 G times r - 1: 0 954f4f48560924917d3940d6 | 0 4165d5ad3818f4331e346b3d
+G2 k0 G + G: 0 29a6432cbd3253f9df191970 | 0 d230803e1b47135b8fcbd8b8
+G2 k0 G + itself: 0 8fb95fc569b8a6e9bb84350e | 0 1415364e4d3e20e549314c0f
+G2 G - k0 G: 0 a4e22a31f54065d60f9f54bd | 0 a051220288c1c11f0d38e502
+G2 k0 G times r - 1: 0 28a24999fb273541582ecea2 | 0 fbfa82e447829ab5d8221706
+G1 k1 G: 0 9db2daf4b1d44c616074bd7f | 0 5417fe956fcc3180af02f512
+G2 k1 G: 0 a558c71fc736ef07d1f8537b | 0 fac96ce4c021fb0ed4f6ccc8
+G1 k1 G compressed: 0 ace10c67e3366e6ae7245d97 | 0 4299ae520d85f73dfe869f52
+G1 k1 G compressed, other y: 0 9db2daf4b1d44c616074bd7f | 0 5417fe956fcc3180af02f512
+G2 k1 G compressed: 0 a558c71fc736ef07d1f8537b | 0 fac96ce4c021fb0ed4f6ccc8
+G2 k1 G compressed, other y: 0 213c2a0529a0de9825ca74a6 | 0 3cd428ba3c4d8199dd132ea1
+G1 k1 G + G: 0 aebc854d3fefd43f4684b470 | 0 394d406be7f35c108bbe14eb
+G1 k1 G + itself: 0 4fe963292df8a45926d8daaa | 0 fbd509360eea2a7cb2f4fa21
+G1 G - k1 G: 0 fcaf427803a5846cbd4ae6a8 | 0 11af3b3e03088104aee8aa94
+G1 k1 G - itself: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G1 k1 G times r - 1: 0 ace10c67e3366e6ae7245d97 | 0 4299ae520d85f73dfe869f52
+G2 k1 G + G: 0 d66eeb54a0a8d7fc5d056091 | 0 2161dc4a5923b76632607c10
+G2 k1 G + itself: 0 39f27042868168379a47240f | 0 75a61edc3620912e809aabfb
+G2 G - k1 G: 0 2d135a4f9decfba8d14195fe | 0 5aad0d92b3a5b0f88816d423
+G2 k1 G times r - 1: 0 213c2a0529a0de9825ca74a6 | 0 3cd428ba3c4d8199dd132ea1
+G1 k2 G: 0 6e6989c990e838c06109dd86 | 0 d996ca860a66254858616978
+G2 k2 G: 0 56854db1097c1be480fa4ed2 | 0 28639c1ab8be25ae73926ebe
+G1 k2 G compressed: 0 6e6989c990e838c06109dd86 | 0 d996ca860a66254858616978
+G1 k2 G compressed, other y: 0 15ab38ca5285941954f51391 | 0 89cc34215ca8cf0c57171cd5
+G2 k2 G compressed: 0 56854db1097c1be480fa4ed2 | 0 28639c1ab8be25ae73926ebe
+G2 k2 G compressed, other y: 0 8faa31d01d1869c00d2acdfc | 0 8e1cb4be13cfc36f59dea599
+G1 k2 G + G: 0 dff5a052a181075544b2cde0 | 0 2bb6579e384c78aa4effb52b
+G1 k2 G + itself: 0 bcf77843989e52ad47469dfb | 0 bc1330429de93456ff6a8fcb
+G1 G - k2 G: 0 d6cd9e5e1182c71149779bdf | 0 bb2c6ae05b5be97362294a30
+G1 k2 G - itself: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G1 k2 G times r - 1: 0 15ab38ca5285941954f51391 | 0 89cc34215ca8cf0c57171cd5
+G2 k2 G + G: 0 d38391dbe38bdb2ede9078f7 | 0 48e1a636c0defeb03a40e844
+G2 k2 G + itself: 0 2a475b13745f5d90f53491a8 | 0 3222d76632c3fe85df9ee947
+G2 G - k2 G: 0 f3d2d7dd0f254336abfb13f8 | 0 426d6197f9bcafbabf99778b
+G2 k2 G times r - 1: 0 8faa31d01d1869c00d2acdfc | 0 8e1cb4be13cfc36f59dea599
+G1 k3 G: 0 25d7f1e32f1a201271537dff | 0 9c531cf275e68e1f6a7450d4
+G2 k3 G: 0 3c40d0fc8a9906c791eeb22e | 0 fba09d380bffda199db5e18d
+G1 k3 G compressed: 0 25d7f1e32f1a201271537dff | 0 9c531cf275e68e1f6a7450d4
+G1 k3 G compressed, other y: 0 17a0a2ecd67326183673fae9 | 0 b884e64ae54bff93285e3903
+G2 k3 G compressed: 0 3c40d0fc8a9906c791eeb22e | 0 fba09d380bffda199db5e18d
+G2 k3 G compressed, other y: 0 57338ca104ed5b6c5e32439f | 0 03aa4fc00c1a5aa442455563
+G1 k3 G + G: 0 49a85f1742a7ade6d48f2311 | 0 5d4b8bd98cb6b9c99b752982
+G1 k3 G + itself: 0 fe8903b11cb9673a016b91ab | 0 5ab9b0b6e839532bd8b0199c
+G1 G - k3 G: 0 f0af10d0335a8262b2ef973f | 0 0d87a0780b4b9e0e71ff7447
+G1 k3 G - itself: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G1 k3 G times r - 1: 0 17a0a2ecd67326183673fae9 | 0 b884e64ae54bff93285e3903
+G2 k3 G + G: 0 e3ad266ccb3c48837063643a | 0 2ddbe247a7fa716453e28e9e
+G2 k3 G + itself: 0 50769852b2f8b37aae615c30 | 0 eb808298d54381101ff02ccd
+G2 G - k3 G: 0 1567f56ad8b4c6ddec288db4 | 0 84bd80834a8713ef0c2d7830
+G2 k3 G times r - 1: 0 57338ca104ed5b6c5e32439f | 0 03aa4fc00c1a5aa442455563
+pairing of two multiples: 0 eb4dde23850f4d88ca9813ea | 0 6adc6733a86b21b737ae2d67
+pairing e(P, Q) e(-P, Q): 0 42735697fee1e7fd3a011304 | 0 e66f477da53c586d52e4df71
+pairing with the point at infinity: 0 42735697fee1e7fd3a011304 | 0 e66f477da53c586d52e4df71
+pairing of eight pairs: 0 7ad8f0fcd394156a61c0319a | 0 caa57b8974b8fae8fa600722
+pairing of nine pairs: 1 | 1
+G1 x = 0 compressed: 1 | 1
+G1 x = 1 compressed: 1 | 1
+G1 x = 2 compressed: 1 | 1
+G1 x = 3 compressed: 1 | 1
+G1 x = 4 compressed: 1 | 1
+G1 x = 4 validate: 1 | 1
+G1 x = 4 + G: 0 edbc43cb3262c697712fe1a5 | 0 326ed53309bc46da70ac4cd0
+G1 x = 4 + itself: 0 3aee89f7f5a43fbcc5d7712a | 0 38ece2d4573c0f2e69044dca
+G1 G - (x = 4): 0 3de9f7990029fbe656637f75 | 0 15c97e39d63d8a34b2400a3e
+G1 x = 4 times 2: 1 | 1
+G1 x = 4 paired: 1 | 1
+G1 x = 5 compressed: 1 | 1
+G1 x = 5 validate: 1 | 1
+G1 x = 5 + G: 0 a4ac474ade663447c2f7a589 | 0 800b162a07a31b96eae58ed4
+G1 x = 5 + itself: 0 d963a5e36ece1c74d85e6f25 | 0 5e4436ab2d1ed491b8e30972
+G1 G - (x = 5): 0 cac54b78a346100c4c7480d0 | 0 567d78c91d58e87f645af790
+G1 x = 5 times 2: 1 | 1
+G1 x = 5 paired: 1 | 1
+G1 x = 6 compressed: 1 | 1
+G1 x = 6 validate: 1 | 1
+G1 x = 6 + G: 0 71e117e930ee45155ee97941 | 0 f1bab7c7cbe38fd4cdebddf4
+G1 x = 6 + itself: 0 6fe7eb5b0e4f7a94f4119a01 | 0 63ed8d7fe8309adb4bc4c9a7
+G1 G - (x = 6): 0 4471ef3d33ea72efe709b215 | 0 4626f94752ac01999bf2dbaf
+G1 x = 6 times 2: 1 | 1
+G1 x = 6 paired: 1 | 1
+G1 x = 7 compressed: 1 | 1
+G2 x = 0 + 0u compressed: 1 | 1
+G2 x = 0 + 1u compressed: 1 | 1
+G2 x = 0 + 1u validate: 1 | 1
+G2 x = 0 + 1u + G: 0 4299297af8ec37a8b63772c5 | 0 1884d6b44c9c37b251674c10
+G2 x = 0 + 1u + itself: 0 885d5e91f52cb7c1271d4ec8 | 0 ef46abc0d40374fe5ad9a069
+G2 G - (x = 0 + 1u): 0 55be122bd46daa51d3e5be0e | 0 97dc8dd97f6882953c84e6c1
+G2 x = 0 + 1u times 2: 1 | 1
+G2 x = 0 + 1u paired: 1 | 1
+G2 x = 1 + 0u compressed: 1 | 1
+G2 x = 1 + 1u compressed: 1 | 1
+G2 x = 1 + 1u validate: 1 | 1
+G2 x = 1 + 1u + G: 0 3a5cafcaccffd37d6d922859 | 0 ec1b80c970077cb5e6cbaa24
+G2 x = 1 + 1u + itself: 0 56fb8041a11a25390a78ac96 | 0 3a763e09cc89e95507a0eb61
+G2 G - (x = 1 + 1u): 0 4869da2c8f44073392820a29 | 0 ccfc9d0f9976fb6ab9dfcf9a
+G2 x = 1 + 1u times 2: 1 | 1
+G2 x = 1 + 1u paired: 1 | 1
+G2 x = 2 + 0u compressed: 1 | 1
+G2 x = 2 + 0u validate: 1 | 1
+G2 x = 2 + 0u + G: 0 388118a00925b2c5f5639027 | 0 dd168caa7d78dd3f9698479e
+G2 x = 2 + 0u + itself: 0 f7c28dc7481d260f9c4b49b7 | 0 5e0319162aba7a5f9cc2d359
+G2 G - (x = 2 + 0u): 0 df54f1e4539b54596a71b746 | 0 6c87c3a5990c1d4840612601
+G2 x = 2 + 0u times 2: 1 | 1
+G2 x = 2 + 0u paired: 1 | 1
+G2 x = 2 + 1u compressed: 1 | 1
+G2 x = 2 + 1u validate: 1 | 1
+G2 x = 2 + 1u + G: 0 c0ab96c16a88b1db7dd57873 | 0 713e365b24a731d8c2d82d1b
+G2 x = 2 + 1u + itself: 0 1617189b8a6b7f9c879010cc | 0 d938cb6273feea508527f530
+G2 G - (x = 2 + 1u): 0 f0924085a4378e4b34fae198 | 0 5c0c5ba965333fd26fbdc1bc
+G2 x = 2 + 1u times 2: 1 | 1
+G2 x = 2 + 1u paired: 1 | 1
+G2 x = 3 + 0u compressed: 1 | 1
+G2 x = 3 + 1u compressed: 1 | 1
+G2 x = 3 + 1u validate: 1 | 1
+G2 x = 3 + 1u + G: 0 2d1498442d201f63aeeeb374 | 0 6003c27eb09b61b370bcdb93
+G2 x = 3 + 1u + itself: 0 a9700a5d5cb31a13323b4eb1 | 0 0543e29ba903765e2a1a0eff
+G2 G - (x = 3 + 1u): 0 8b9d20c59bfcab743a5965d0 | 0 fe661b057ff39b306bf23034
+G2 x = 3 + 1u times 2: 1 | 1
+G2 x = 3 + 1u paired: 1 | 1
+G1 (0, 2) validate: 1 | 1
+G1 (0, 2) + G: 1 | 1
+G1 x = p compressed: 1 | 1
+G1 G with x + p compressed: 1 | 1
+G1 G with y + p: 1 | 1
+G1 G with y + p, + G: 1 | 1
+G2 G with x0 + p compressed: 1 | 1
+G2 G with x0 top bit compressed: 1 | 1
+G2 G with x1 + p: 1 | 1
+G2 G with y0 + p: 1 | 1
+G2 G with y1 + p, + G: 1 | 1
+G1 G with bits 128 flipped: 1 | 1
+G2 G with bits 128 flipped: 1 | 1
+G1 G with bits 128 flipped, + G: 1 | 1
+G1 G with bits 64 flipped: 1 | 1
+G2 G with bits 64 flipped: 1 | 1
+G1 G with bits 64 flipped, + G: 1 | 1
+G1 G with bits 32 flipped: 1 | 1
+G2 G with bits 32 flipped: 1 | 1
+G1 G with bits 32 flipped, + G: 1 | 1
+G1 G with bits 16 flipped: 1 | 1
+G2 G with bits 16 flipped: 1 | 1
+G1 G with bits 16 flipped, + G: 1 | 1
+G1 G with bits 1 flipped: 1 | 1
+G2 G with bits 1 flipped: 1 | 1
+G1 G with bits 1 flipped, + G: 1 | 1
+G1 infinity flags 64: 0 | 0
+G1 infinity flags 64, last byte 1: 1 | 1
+G2 infinity flags 64: 0 | 0
+G2 infinity flags 64, + G: 0 5600a07e0e726945a5fa5968 | 0 2c4f07116f46a2f8ebed97b2
+G1 infinity flags 65: 1 | 1
+G1 infinity flags 65, last byte 1: 1 | 1
+G2 infinity flags 65: 1 | 1
+G2 infinity flags 65, + G: 1 | 1
+G1 infinity flags 96: 1 | 1
+G1 infinity flags 96, last byte 1: 1 | 1
+G2 infinity flags 96: 1 | 1
+G2 infinity flags 96, + G: 1 | 1
+G1 infinity flags 192: 1 | 1
+G1 infinity flags 192, last byte 1: 1 | 1
+G2 infinity flags 192: 1 | 1
+G2 infinity flags 192, + G: 1 | 1
+G1 infinity flags 0: 1 | 1
+G1 infinity flags 0, last byte 1: 1 | 1
+G2 infinity flags 0: 1 | 1
+G2 infinity flags 0, + G: 1 | 1
+G1 compressed infinity flags 192: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G1 compressed infinity flags 192, last byte 1: 1 | 1
+G2 compressed infinity flags 192: 0 6ab9df68f5f5ea3de6b89c5f | 0 3aecd0c8efdcb54c4fc20288
+G1 compressed infinity flags 224: 1 | 1
+G1 compressed infinity flags 224, last byte 1: 1 | 1
+G2 compressed infinity flags 224: 1 | 1
+G1 compressed infinity flags 208: 1 | 1
+G1 compressed infinity flags 208, last byte 1: 1 | 1
+G2 compressed infinity flags 208: 1 | 1
+G1 compressed infinity flags 64: 1 | 1
+G1 compressed infinity flags 64, last byte 1: 1 | 1
+G2 compressed infinity flags 64: 1 | 1
+G1 compressed infinity flags 128: 1 | 1
+G1 compressed infinity flags 128, last byte 1: 1 | 1
+G2 compressed infinity flags 128: 1 | 1
+G1 G compressed, no flag: 1 | 1
+G2 G compressed, no flag: 1 | 1
+G1 G times 73eda753..00000001: 1 | 1
+G2 G times 73eda753..00000001: 1 | 1
+G1 G times 73eda753..00000000: 0 63d64a380b8a85764c7d6b63 | 0 03821be397b0e872ef2f13de
+G2 G times 73eda753..00000000: 0 ce9e0b435980779d3108a30b | 0 a073bbd536bdd2ccd42da73c
+G1 G times 00000000..00000000: 0 d83c461bca5c1196153c1c3b | 0 2079bd23ba6ced0a7acb0ed8
+G2 G times 00000000..00000000: 0 6ab9df68f5f5ea3de6b89c5f | 0 3aecd0c8efdcb54c4fc20288
+G1 G times ffffffff..ffffffff: 1 | 1
+G2 G times ffffffff..ffffffff: 1 | 1
+G1 G times 00000000..00000001: 0 b1fbe330769a11acc36fc723 | 0 3489129374873f0f8ddec1b3
+G2 G times 00000000..00000001: 0 5600a07e0e726945a5fa5968 | 0 2c4f07116f46a2f8ebed97b2
+G1 off the curve: 1 | 1
+G1 off the curve + G: 1 | 1
+G1 G - off the curve: 1 | 1
+G1 off the curve paired: 1 | 1
+G2 off the curve: 1 | 1
+G2 off the curve + G: 1 | 1
+G2 off the curve times 1: 1 | 1

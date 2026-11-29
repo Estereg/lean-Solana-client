@@ -447,7 +447,7 @@ slot 474768099: 109 blocks executed, every bank hash matching · 125 ms a block 
 - **Keeping the state.** Changes stay in memory; every few minutes the changed accounts are appended to a log and a small file beside it records the slot, the bank hash, the lattice hash, the supply and where the log ends. That file is the state: a later run opens the log up to that point and goes on from there, and a process killed at any moment loses only what it had not saved. Executed blocks are deleted once the state past them is saved.
 - **Stopping.** At the first bank hash that differs, it stops: the state on disk is the last one saved, the blocks since are still there, and `--resume --lines` replays them from that state with a line per transaction, to be compared with a public RPC's record of the block. Everything below was found that way.
 
-**What mainnet used that 600 blocks had not.** Run from a snapshot, it stopped a dozen times in its first 47,000 blocks, each time at something real (and once before that, at the fourth block: the snapshot lists its recent blockhashes in no order): a transaction closing a program names the program's code account itself; the **Ristretto** forms of the curve system calls (RFC 9496, in [`lib/Crypto/Ed25519.lean`](lib/Crypto/Ed25519.lean)); the **vote program**, which validators still use to withdraw from their vote accounts, to change their commission and to say who collects it; the limit of 64 instructions a transaction, nested calls included; the system program's newest instruction, for creating an account that already holds lamports, and the loader's oldest way of making a program larger; a transfer of zero lamports from an account the system program does not own, which programs use to have balances they changed written back; a program wrongly taken for closed, which only a process that had run for an hour could show; the system call that tells a program how much stake is active, used by one transaction in thousands of blocks; addition in the second group of the alt_bn128 curve, least significant byte first, for a zero-knowledge program; the rule that an account changes owner only when its data is all zeros; a withdrawal that closed a vote account still laid out the way accounts were before Alpenglow, untouched for months; the first confidential token transfers, which brought a whole native program with them ([the ZK ElGamal proof program](#the-programs-every-chain-starts-with)); a program that read past the end of an account's data, which [is an error now](#where-a-programs-memory-ends); and a program calling one the transaction had not listed among its accounts, which validators refuse. Between the eighth stop and the ninth lay 23,700 blocks; before the last five, 120,000, 33,000, 1,400, 27,000 and 54,000.
+**What mainnet used that 600 blocks had not.** Run from a snapshot, it stopped a dozen times in its first 47,000 blocks, each time at something real (and once before that, at the fourth block: the snapshot lists its recent blockhashes in no order): a transaction closing a program names the program's code account itself; the **Ristretto** forms of the curve system calls (RFC 9496, in [`lib/Crypto/Ed25519.lean`](lib/Crypto/Ed25519.lean)); the **vote program**, which validators still use to withdraw from their vote accounts, to change their commission and to say who collects it; the limit of 64 instructions a transaction, nested calls included; the system program's newest instruction, for creating an account that already holds lamports, and the loader's oldest way of making a program larger; a transfer of zero lamports from an account the system program does not own, which programs use to have balances they changed written back; a program wrongly taken for closed, which only a process that had run for an hour could show; the system call that tells a program how much stake is active, used by one transaction in thousands of blocks; addition in the second group of the alt_bn128 curve, least significant byte first, for a zero-knowledge program; the rule that an account changes owner only when its data is all zeros; a withdrawal that closed a vote account still laid out the way accounts were before Alpenglow, untouched for months; the first confidential token transfers, which brought a whole native program with them ([the ZK ElGamal proof program](#the-programs-every-chain-starts-with)); a program that read past the end of an account's data, which [is an error now](#where-a-programs-memory-ends); and a program calling one the transaction had not listed among its accounts, which validators refuse. Between the eighth stop and the ninth lay 23,700 blocks; before the last five, 120,000, 33,000, 1,400, 27,000 and 54,000. Later, a program that decompresses and pairs points of BLS12-381 brought the system calls of SIMD-0388 ([`lib/Solana/BlsCalls.lean`](lib/Solana/BlsCalls.lean), on the curve already here for certificates): points of both groups validated, decompressed, added, subtracted, multiplied and paired, in either byte order, read and refused exactly as blst does. [`tests/blscalls.lean`](tests/blscalls.lean) runs the cases of the crate Agave uses, and some two hundred more; the crate, outside the repository, prints the same report.
 
 **The turn of an epoch.** Every 432,000 slots, a day, the chain settles an epoch in the first block of the next ([`lib/Solana/Epoch.lean`](lib/Solana/Epoch.lean), [`tests/epoch.lean`](tests/epoch.lean)), and all of it goes into that block's hash:
 
@@ -809,7 +809,7 @@ That test is 49 transactions across the system program, config, lookup tables (i
 **Limits.**
 
 - **The vote program keeps accounts, and no longer counts votes:** under Alpenglow votes are not transactions, and the instructions that carried them are refused, as on mainnet. So are the two things mainnet has not switched on: the second way of setting an account up, and a commission on block fees.
-- **Not here:** the older ZK Token proof program and loader v4 (both switched off on mainnet), and three system calls (`sol_big_mod_exp`, `sol_curve_pairing_map`, `sol_get_fees_sysvar`).
+- **Not here:** the older ZK Token proof program and loader v4 (both switched off on mainnet), and two system calls (`sol_big_mod_exp`, `sol_get_fees_sysvar`).
 - **Sysvars describe a chain at rest** unless you set them: one slot hash, no stake history.
 - **No re-entrancy check:** a program calling back into one that is already running is not refused, as Agave mostly would.
 - **The reference** for whole transactions is LiteSVM, a test harness built from Agave's own crates that reimplements a thin layer of the validator around them; programs, system calls and compute units below that layer are Agave's code itself. Where LiteSVM and a validator differ (it lets a program be called in the slot it was deployed), this follows the validator.
@@ -1041,6 +1041,7 @@ ok    basics (official Lean agrees)
 ok    blake3 (official Lean agrees)
 ok    block (official Lean agrees)
 ok    bls (official Lean agrees)
+ok    blscalls (official Lean agrees)
 ok    builtins (official Lean agrees)
 ok    cpi (official Lean agrees)
 ok    curves (official Lean agrees)
@@ -1074,7 +1075,7 @@ ok    voter (official Lean agrees)
 ok    votes (official Lean agrees)
 ok    zkproof (official Lean agrees)
 ok    zstd (official Lean agrees)
-38 passed, 0 failed
+39 passed, 0 failed
 ```
 
 The tests not marked "official Lean agrees" either use raw syscalls (`fork`, futexes), which exist only as machine code, or check behaviour specific to `leanc` (aborting on a bounds error, in-place updates).
@@ -1141,7 +1142,7 @@ lib/
                     snapshots (manifest, account files), the lattice hash, the accounts store,
                     the leader schedule, the footer's certificates, their check, and what they do to vote accounts,
                     the end of an epoch (stakes, rewards, the next epoch's budget),
-                    the proofs of the ZK ElGamal proof program
+                    the proofs of the ZK ElGamal proof program, BLS12-381 for programs
   Net/              IPv4 helpers, a DNS stub resolver, the TLS 1.3 handshake and QUIC connections
   Encoding/         hex, Base58, Base64, Zstandard decompression, tar
 client/           the tiles, the dashboard, the JSON/Prometheus export, main
