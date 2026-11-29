@@ -192,7 +192,7 @@ def jump (b : ByteArray) : ByteArray := Fast.push32 (b.push 0xE9) 0
 
 /-- Writes the four bytes `v` at `at_`, in what is already emitted. -/
 def patch (b : ByteArray) (at_ : Nat) (v : UInt64) : ByteArray :=
-  if b.size < 4 || at_ > b.size - 4 then b else Fast.put32 b at_ v
+  if h : 4 ≤ b.size ∧ at_ ≤ b.size - 4 then Fast.put32 b at_ v else b
 
 /-- Makes the jump whose last four bytes are at `site` go to `target`. -/
 def aim (b : ByteArray) (site target : Nat) : ByteArray :=
@@ -258,51 +258,51 @@ def classOf (word : UInt64) (pc count : Nat) (syscall call : UInt64) (v3 : Bool)
 /-- How each instruction is handled (`classOf`, and 3 for the second half of a two-slot constant). -/
 def kinds (code syscalls calls : Array UInt64) (count : Nat) (v3 : Bool)
     (h : count ≤ code.size ∧ count ≤ syscalls.size ∧ count ≤ calls.size) : ByteArray := Id.run do
-  let mut kind := Fast.zeroed (count + 1) (count + 1)
+  let mut kind : Vector UInt8 (count + 1) := Vector.replicate (count + 1) 0
   let mut pc := 0
   repeat
     if hp : pc < count then
       let word := code[pc]'(by omega)
       let k := classOf word pc count (syscalls[pc]'(by omega)) (calls[pc]'(by omega)) v3
-      kind := kind.set! pc k.toUInt8
+      kind := kind.set pc k.toUInt8
       if word &&& 0xFF == 0x18 && k == 0 then
-        kind := kind.set! (pc + 1) 3
+        kind := kind.set (pc + 1) 3
         pc := pc + 2
       else
         pc := pc + 1
     else
       break
-  return kind
+  return Fast.bytes kind
 
 /-- Where the translation can be entered: each instruction that begins a block, unless it is one left
 to the interpreter. -/
 def blockStarts (kind : ByteArray) (code calls : Array UInt64) (count entry : Nat) (v3 : Bool)
     (h : count ≤ code.size ∧ count ≤ calls.size) : ByteArray := Id.run do
-  let mut starts := Fast.zeroed (count + 1) (count + 1)
-  starts := starts.set! 0 1
-  if entry < count then
-    starts := starts.set! entry 1
+  let mut starts : Vector UInt8 (count + 1) := Vector.replicate (count + 1) 0
+  starts := starts.set 0 1
+  if he : entry < count then
+    starts := starts.set entry 1
   -- (`kind` has an entry for each instruction)
   let n := min count kind.size
   for ha : at_ in [0:n] do
     have : at_ < n := ha.upper
     let k := kind[at_]'(by omega)
     if k == 1 || k == 2 then
-      starts := starts.set! (at_ + 1) 1
+      starts := starts.set (at_ + 1) 1
     if k == 1 then
       let word := code[at_]'(by omega)
       let opc := word &&& 0xFF
       if opc != 0x95 && opc != 0x8d then
         let target := if opc == 0x85 then callTarget word at_ (calls[at_]'(by omega)) v3 else jumpTarget word at_
-        if target < count.toUInt64 then
-          starts := starts.set! target.toNat 1
+        if ht : target.toNat < count then
+          starts := starts.set target.toNat 1
   -- nothing begins in the second half of a constant, at an instruction the interpreter carries out, or
   -- past the last instruction
   for ha : at_ in [0:n] do
     have : at_ < n := ha.upper
     if kind[at_]'(by omega) >= 2 then
-      starts := starts.set! at_ 0
-  return starts.set! count 0
+      starts := starts.set at_ 0
+  return Fast.bytes (starts.set count 0)
 
 /-- How many instructions the block that begins at `pc` runs. -/
 def blockLength (kind starts : ByteArray) (count pc : Nat) (h : count ≤ kind.size ∧ count ≤ starts.size) : Nat := Id.run do

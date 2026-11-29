@@ -31,12 +31,12 @@ def main : IO Unit := do
     line := line ++ s!" {Fast.le16 f o}/{Fast.le32 f o}/{Fast.le64 f o}"
   IO.println s!"reads:{line}"
   let mut g := f
-  g := Fast.put16 g 3 0xBEEF
-  g := Fast.put32 g 100 0x01234567
-  g := Fast.put64 g 2552 0x0123456789ABCDEF
-  g := Fast.put64 g 9 0xFFFFFFFFFFFFFFFF
-  g := Fast.put32 g 21 0xFFFFFFFF00000000
-  g := Fast.put16 g 2558 0x1FFFF
+  g := if h : 5 ≤ g.size then Fast.put16 g 3 0xBEEF else g
+  g := if h : 104 ≤ g.size then Fast.put32 g 100 0x01234567 else g
+  g := if h : 2560 ≤ g.size then Fast.put64 g 2552 0x0123456789ABCDEF else g
+  g := if h : 17 ≤ g.size then Fast.put64 g 9 0xFFFFFFFFFFFFFFFF else g
+  g := if h : 25 ≤ g.size then Fast.put32 g 21 0xFFFFFFFF00000000 else g
+  g := if h : 2560 ≤ g.size then Fast.put16 g 2558 0x1FFFF else g
   IO.println s!"writes: {digest g}; the original is untouched: {digest f}"
   IO.println s!"high halves: {Fast.mulHi 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF} {Fast.mulHi 0x123456789ABCDEF0 0xFEDCBA9876543210} {Fast.mulHi 3 5} {Fast.mulHi 0x8000000000000000 2}"
   -- the vector operations: by instruction where the processor has them

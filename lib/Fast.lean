@@ -40,19 +40,19 @@ def le64 (b : ByteArray) (o : Nat) : UInt64 := Id.run do
     v := v ||| (byte b (o + i) <<< (8 * i).toUInt64)
   return v
 
-/-- Writes the low two bytes of `v` at `o` (which must be inside the array). -/
-def put16 (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray :=
+/-- Writes the low two bytes of `v` at `o`, which the caller proves inside the array. -/
+def put16 (b : ByteArray) (o : Nat) (v : UInt64) (_h : o + 2 ≤ b.size := by omega) : ByteArray :=
   (b.set! o v.toUInt8).set! (o + 1) (v >>> 8).toUInt8
 
 /-- Writes the low four bytes of `v` at `o`. -/
-def put32 (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray := Id.run do
+def put32 (b : ByteArray) (o : Nat) (v : UInt64) (_h : o + 4 ≤ b.size := by omega) : ByteArray := Id.run do
   let mut out := b
   for i in [0:4] do
     out := out.set! (o + i) (v >>> (8 * i).toUInt64).toUInt8
   return out
 
 /-- Writes `v` at `o`, eight bytes. -/
-def put64 (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray := Id.run do
+def put64 (b : ByteArray) (o : Nat) (v : UInt64) (_h : o + 8 ≤ b.size := by omega) : ByteArray := Id.run do
   let mut out := b
   for i in [0:8] do
     out := out.set! (o + i) (v >>> (8 * i).toUInt64).toUInt8
@@ -177,6 +177,12 @@ def hotNat (x : Nat) : Nat := x
 -- ------------------------------------------------------------ the vector operations, as Lean
 
 namespace Ref
+
+/-- The writes above without the proof, for the definitions here, which `leanc` does not compile into the
+client: written byte by byte, past the end changing nothing. -/
+def put16 (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray := (b.set! o v.toUInt8).set! (o + 1) (v >>> 8).toUInt8
+def put32 (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray := put16 (put16 b o v) (o + 2) (v >>> 16)
+def put64 (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray := put32 (put32 b o v) (o + 4) (v >>> 32)
 
 /-- SHA-256's round constants: the first 32 bits of the fractional parts of the cube roots of the first
 64 primes. -/

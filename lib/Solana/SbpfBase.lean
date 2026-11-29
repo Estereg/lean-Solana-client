@@ -166,9 +166,9 @@ def syscallId (b : ByteArray) (o : Nat) : UInt64 :=
 not all lie inside it. -/
 def storeAt (mem : ByteArray) (idx size : Nat) (v : UInt64) : ByteArray :=
   if h : idx > mem.size ∨ size > mem.size - idx then mem
-  else if size == 8 then Fast.put64 mem idx v
-  else if size == 4 then Fast.put32 mem idx v
-  else if size == 2 then Fast.put16 mem idx v
+  else if h8 : size = 8 then Fast.put64 mem idx v
+  else if h4 : size = 4 then Fast.put32 mem idx v
+  else if h2 : size = 2 then Fast.put16 mem idx v
   else if h1 : size = 1 then mem.set idx v.toUInt8 (by omega)
   else Id.run do
     let mut m := mem
