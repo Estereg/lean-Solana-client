@@ -106,7 +106,7 @@ def parseListen (v : String) : UInt64 := Id.run do
   for i in [0:b.size] do
     if b[i]! == 58 then
       colon := i
-  let portText := if colon == b.size then v else String.fromUTF8! (b.extract (colon + 1) b.size)
+  let portText := if colon >= b.size then v else String.fromUTF8! (b.extract (colon + 1) b.size)
   if !(isNumber portText) then
     return 0
   let port := portText.toNat!
@@ -146,26 +146,27 @@ def killAll (pids : Array UInt64) : IO Unit := do
 
 def main : IO Unit := do
   -- ------------------------------------------------------------ command line
-  let argc ← Sys.argc
-  if argc >= 2 && (← Sys.arg 1) == "run" then
+  let args ← RunProgram.args
+  let command := if args.size >= 2 then args[1]! else ""
+  if command == "run" then
     RunProgram.main
     return
-  if argc >= 2 && (← Sys.arg 1) == "tx" then
+  if command == "tx" then
     RunTx.main
     return
-  if argc >= 2 && (← Sys.arg 1) == "block" then
+  if command == "block" then
     RunBlock.main
     return
-  if argc >= 2 && (← Sys.arg 1) == "replay" then
+  if command == "replay" then
     RunReplay.main
     return
-  if argc >= 2 && (← Sys.arg 1) == "snapshot" then
+  if command == "snapshot" then
     RunSnapshot.main
     return
-  if argc >= 2 && (← Sys.arg 1) == "quic" then
+  if command == "quic" then
     RunQuic.main
     return
-  if argc >= 2 && (← Sys.arg 1) == "account" then
+  if command == "account" then
     RunSnapshot.account
     return
   let mut cluster := "mainnet"
@@ -185,9 +186,9 @@ def main : IO Unit := do
   let mut identityFile := ""
   let mut listen : UInt64 := 0
   let mut i := 1
-  while i < argc do
-    let a ← Sys.arg i
-    let hasValue := i + 1 < argc
+  while i < args.size do
+    let a := args[i]!
+    let hasValue := i + 1 < args.size
     if a == "--help" || a == "-h" then
       IO.print usage
       return
@@ -202,7 +203,7 @@ def main : IO Unit := do
       IO.eprint usage
       Sys.exit 2
     else
-      let v ← Sys.arg (i + 1)
+      let v := args[i + 1]!
       if a == "--cluster" then
         cluster := v
       else if a == "--entrypoint" then
@@ -312,7 +313,7 @@ def main : IO Unit := do
     IO.eprintln s!"leansol: leader schedule for slots {low} to {high - 1}, from the stakes in the snapshot of slot {manifest.slot}"
   let cfg : Config :=
     { seed := seed, pubkey := pubkey, publicIp := publicIp, port := boundPort, schedule := schedule,
-      shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout,
+      shredVersion := shredVersion, entrypoints := entrypoints, outsetUs := outsetUs, fanout := fanout.toUInt32,
       cluster := cluster, httpAddr := listen, blockInterval := blockInterval, tvuPort := tvuPort, followTiles := followTiles, spool := spool }
   -- the HTTP endpoint is opened here, before forking, so that a port that
   -- is already taken is reported instead of silently missing
@@ -430,7 +431,7 @@ def main : IO Unit := do
         fileWarned := true
         IO.eprintln s!"leansol: cannot write {jsonFile}"
     prev := cur
-    if duration != 0 && cur.ms - startMs >= duration * 1000 then
+    if duration != 0 && (cur.ms - startMs) / 1000 >= duration then
       break
   -- render while the tiles are still alive, so the shared pages are consistent
   let document ← Export.json sh cfg true

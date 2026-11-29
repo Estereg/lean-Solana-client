@@ -69,7 +69,7 @@ structure World where
   block touches was touched by the block before it. -/
   slots : Array UInt64
   held : Array Sbpf.Account
-  heldBytes : Nat
+  heldBytes : UInt64
   /-- For each account held: what it adds to the lattice hash as it is now, where that has been worked
   out (empty where it has not, or the account has changed since). -/
   hashes : Array ByteArray
@@ -85,13 +85,16 @@ def ofRecord (r : ByteArray) : Sbpf.Account :=
 /-- The account at `key` as of now: as held, or as a log has it, or else as the snapshot does. -/
 def World.get (w : World) (key : ByteArray) : IO Sbpf.Account := do
   let at_ := Sbpf.accountAt w.slots w.held key
-  if at_ != Sbpf.notFound then
+  if at_ < w.held.size then
     return w.held[at_]!
   for overlay in w.overlays do
     let (_, loc) ← overlay.locate ByteArray.empty key 0
     if loc != Accounts.none_ then
       return ofRecord (← overlay.recordAt ByteArray.empty loc)
-  let shard := w.shards[Accounts.shardOf key 0 w.shards.size]!
+  let id := Accounts.shardOf key 0 w.shards.size
+  if id >= w.shards.size then
+    return absent key
+  let shard := w.shards[id]!
   let (_, found) ← shard.locate ByteArray.empty key 0
   if found == Accounts.none_ then
     return absent key
@@ -106,21 +109,22 @@ def World.full (w : World) : Bool := w.held.size >= 400000 || w.heldBytes > 4000
 def World.keep (w : World) (a : Sbpf.Account) (changed : Bool) : World :=
   let ⟨shards, overlays, slots, held, bytes, hashes, unsaved⟩ := w
   let at_ := Sbpf.accountAt slots held a.key
-  if at_ != Sbpf.notFound then
-    let before := held[at_]!.data.size
-    ⟨shards, overlays, slots, held.set! at_ a, bytes + a.data.size - before, hashes.set! at_ ByteArray.empty, if changed then unsaved.set! at_ 1 else unsaved⟩
+  -- (what is held of each account lies side by side: an account held has all of it)
+  if at_ < held.size && at_ < hashes.size && at_ < unsaved.size then
+    let before := held[at_]!.data.size.toUInt64
+    ⟨shards, overlays, slots, held.set! at_ a, bytes + a.data.size.toUInt64 - before, hashes.set! at_ ByteArray.empty, if changed then unsaved.set! at_ 1 else unsaved⟩
   else
-    ⟨shards, overlays, Sbpf.accountLink slots held a.key held.size, held.push a, bytes + a.data.size, hashes.push ByteArray.empty, unsaved.push (if changed then 1 else 0)⟩
+    ⟨shards, overlays, Sbpf.accountLink slots held a.key held.size, held.push a, bytes + a.data.size.toUInt64, hashes.push ByteArray.empty, unsaved.push (if changed then 1 else 0)⟩
 
 /-- What the account at `key` adds to the lattice hash, if that is known for its present state (else empty). -/
 def World.hashOf (w : World) (key : ByteArray) : ByteArray :=
   let at_ := Sbpf.accountAt w.slots w.held key
-  if at_ != Sbpf.notFound then w.hashes[at_]! else ByteArray.empty
+  if at_ < w.hashes.size then w.hashes[at_]! else ByteArray.empty
 
 /-- Notes what the account at `key`, as it is now, adds to the lattice hash. -/
 def World.noteHash (w : World) (key : ByteArray) (c : ByteArray) : World :=
   let at_ := Sbpf.accountAt w.slots w.held key
-  if at_ == Sbpf.notFound then w
+  if at_ >= w.hashes.size then w
   else
     let ⟨shards, overlays, slots, held, bytes, hashes, unsaved⟩ := w
     ⟨shards, overlays, slots, held, bytes, hashes.set! at_ c, unsaved⟩
@@ -128,7 +132,7 @@ def World.noteHash (w : World) (key : ByteArray) (c : ByteArray) : World :=
 /-- `get`, remembering what was read. -/
 def World.fetch (w : World) (key : ByteArray) : IO (World × Sbpf.Account) := do
   let at_ := Sbpf.accountAt w.slots w.held key
-  if at_ != Sbpf.notFound then
+  if at_ < w.held.size then
     let a := w.held[at_]!
     return (w, a)
   let a ← w.get key
@@ -139,7 +143,7 @@ def World.save (w : World) (slot : UInt64) : IO World := do
   let mut overlay := w.overlays[0]!
   let mut pending := ByteArray.emptyWithCapacity 4300000
   for k in [0:w.held.size] do
-    if w.unsaved[k]! != 0 then
+    if k < w.unsaved.size && w.unsaved[k]! != 0 then
       let a := w.held[k]!
       let r := Accounts.recordFrom (a.key ++ a.owner) 0 32 a.lamports Accounts.noRent slot a.executable a.data 0 a.data.size
       let (entry, loc) ← overlay.locate pending a.key 0
@@ -155,8 +159,8 @@ def World.save (w : World) (slot : UInt64) : IO World := do
 def missingCalls (elf : ByteArray) (found0 : String) : String := Id.run do
   let mut found := found0
   let mut i := 1
-  while i + 5 < elf.size do
-    if elf[i]! == 115 && elf[i + 1]! == 111 && elf[i + 2]! == 108 && elf[i + 3]! == 95 && elf[i - 1]! == 0 then
+  while i < elf.size do
+    if i + 5 < elf.size && elf[i]! == 115 && elf[i + 1]! == 111 && elf[i + 2]! == 108 && elf[i + 3]! == 95 && elf[i - 1]! == 0 then
       let mut j := i
       while j < elf.size && elf[j]! != 0 && j - i < 48 do
         j := j + 1
@@ -201,6 +205,8 @@ bit for each of the last 1,048,576 slots, and the next slot expected. Slots
 skipped since the last block are cleared. Layout: a presence byte, the
 number of 64-bit words (16,384), the words, the number of bits, the next slot. -/
 def slotHistoryWith (old : ByteArray) (slot : UInt64) : ByteArray := Id.run do
+  if old.size < 131097 then
+    return old
   let mut b := old
   let next := Wire.u64 old 131089
   if slot > next && slot - next >= 1048576 then
@@ -301,14 +307,14 @@ def next (waiting : Array Waiting) (slot : UInt64) (id : ByteArray) (proven : Bo
   let mut missing : UInt64 := 0
   for j in [0:waiting.size] do
     let w := waiting[j]!
-    if w.proven == proven && (via == Sbpf.notFound || w.slot > waiting[via]!.slot) then
+    if w.proven == proven && (via >= waiting.size || w.slot > waiting[via]!.slot) then
       -- from the block the footer calls final, back from parent to parent
       let mut s := w.final.finalSlot
       let mut wanted := w.final.finalBlock
       for _ in [0:waiting.size] do
         if s > slot then
           let k := waitingAt waiting s
-          if k == Sbpf.notFound || waiting[k]!.id != wanted then
+          if k >= waiting.size || waiting[k]!.id != wanted then
             if missing == 0 || s < missing then
               missing := s
             s := 0
@@ -357,8 +363,8 @@ def fetcher (blocksDir node : String) (leaders : ByteArray) (requests : UInt64) 
         learned := now
       let (got, asked) ← RunBlock.fetch sock seed pubkey peers slot 0 4000
       peers := asked
-      if got.complete then
-        let shreds := RunBlock.slice got.shreds 0 (got.last + 1)
+      let shreds := got.block
+      if shreds.size != 0 then
         let leader := LeaderSchedule.leaderAt leaders slot
         let r := if leader.size == 32 then Block.verify shreds leader 0 ByteArray.empty ByteArray.empty
           else Block.verify shreds candidates Wire.bad ByteArray.empty ByteArray.empty
@@ -392,6 +398,18 @@ def commissionIn (m : Snapshot.Manifest) (epoch : UInt64) (vote : ByteArray) : U
       return v.commission
   return 0xFFFFFFFFFFFFFFFF
 
+/-- A stake account delegated in the epoch that ended, as `turn` finds it: its address, its delegation,
+its balance and the least it must hold, what it was worth in that epoch and whether it was active or
+activating, and the place of its validator among those met. -/
+structure Staked where
+  key : ByteArray
+  delegation : Epoch.Delegation
+  balance : UInt64
+  minimum : UInt64
+  effective : UInt64
+  active : Bool
+  validator : Nat
+
 /-- What the first block of `epoch` does before its transactions (`Solana.Epoch` has the arithmetic).
 `keys` are the addresses of all stake accounts that may be delegated, `supply` and `height` the lamports
 in existence and the number of blocks before this one, `blockhash` the parent block's. Returns the
@@ -399,24 +417,14 @@ accounts as it leaves them; the supply; the stake rewards that the following blo
 the stake account, its reward, and the stake and credits it then has), grouped by block, and where each
 block's begin; and the stakes of the epoch after this one. -/
 def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest) (keys : ByteArray) (epoch supply height : UInt64)
-    (blockhash : ByteArray) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array Nat × Snapshot.EpochStakes) := do
+    (blockhash : ByteArray) : IO (Array Sbpf.Account × UInt64 × ByteArray × Array UInt64 × Snapshot.EpochStakes) := do
   let ended := epoch - 1
   let oldHistory ← world.get Sbpf.stakeHistorySysvar
-  -- ---- every delegated stake account, and what it was worth in the epoch that ended
+  -- ---- every delegated stake account, and the validators they are delegated to, as each is first met
   let count := keys.size / 32
-  let mut stakeKeys := ByteArray.emptyWithCapacity keys.size
-  let mut stakes : Array Epoch.Delegation := Array.emptyWithCapacity count
-  let mut balances : Array UInt64 := Array.emptyWithCapacity count
-  let mut minimums : Array UInt64 := Array.emptyWithCapacity count
-  let mut effectives : Array UInt64 := Array.emptyWithCapacity count
-  let mut actives : Array UInt64 := Array.emptyWithCapacity count
-  -- the validators they are delegated to, as each is first met: its account, and the stake delegated to
-  -- it in the epoch that ended and in the new one
-  let mut validatorOf : Array Nat := Array.emptyWithCapacity count
+  let mut stakes : Array Staked := Array.emptyWithCapacity count
   let mut validators : Array Sbpf.Account := Array.emptyWithCapacity 8192
   let mut validatorSlots : Array UInt64 := Array.replicate 262144 0
-  let mut before : Array UInt64 := Array.emptyWithCapacity 8192
-  let mut after : Array UInt64 := Array.emptyWithCapacity 8192
   let mut effective : UInt64 := 0
   let mut activating : UInt64 := 0
   let mut deactivating : UInt64 := 0
@@ -433,27 +441,23 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
         v := validators.size
         validatorSlots := Sbpf.accountLink validatorSlots validators d.voter v
         validators := validators.push (← world.get d.voter)
-        before := before.push 0
-        after := after.push 0
-      before := before.set! v (before[v]! + e)
-      stakeKeys := stakeKeys ++ a.key
-      stakes := stakes.push d
-      balances := balances.push a.lamports
-      minimums := minimums.push (machine.rentMinimum a.data.size)
-      effectives := effectives.push e
-      actives := actives.push (if e != 0 || warming != 0 then 1 else 0)
-      validatorOf := validatorOf.push v
-  -- the history gains the epoch that ended, and with it each validator's stake in the new epoch is known
+      stakes := stakes.push ⟨a.key, d, a.lamports, machine.rentMinimum a.data.size, e, e != 0 || warming != 0, v⟩
+  -- the history gains the epoch that ended, and with it each validator's stake in the new epoch is known:
+  -- the stake delegated to each validator in the epoch that ended, and in the new one
   let history := Epoch.historyWith oldHistory.data ended effective activating deactivating
-  for k in [0:stakes.size] do
-    let (e, _, _) := Epoch.status stakes[k]! epoch history
-    let v := validatorOf[k]!
-    after := after.set! v (after[v]! + e)
+  let mut before : Array UInt64 := Array.replicate validators.size 0
+  let mut after : Array UInt64 := Array.replicate validators.size 0
+  for s in stakes do
+    let v := s.validator
+    if v < validators.size then
+      let (e, _, _) := Epoch.status s.delegation epoch history
+      before := before.set! v (before[v]! + s.effective)
+      after := after.set! v (after[v]! + e)
   -- ---- the validators admitted to the epoch after this one: a vote account in today's layout with a BLS
   -- key, stake, and enough lamports to pay its admission and still hold its account
   let admission : UInt64 := 800000000
   let mut admitted : Array Nat := Array.emptyWithCapacity 1024
-  let mut isAdmitted : Array UInt64 := Array.replicate validators.size 0
+  let mut isAdmitted : Array Bool := Array.replicate validators.size false
   for v in [0:validators.size] do
     let a := validators[v]!
     if a.owner == Bank.voteProgram && a.data.size == 3762 && Wire.u32 a.data 0 == 3 && a.data[144]! == 1 && after[v]! != 0
@@ -461,10 +465,10 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
       -- (kept in order of address, as one of the accounts below lists them)
       let mut at_ := admitted.size
       admitted := admitted.push v
-      while at_ > 0 && Alpenglow.keyBefore a.key validators[admitted[at_ - 1]!]!.key do
+      while at_ > 0 && admitted[at_ - 1]! < validators.size && Alpenglow.keyBefore a.key validators[admitted[at_ - 1]!]!.key do
         admitted := (admitted.set! at_ admitted[at_ - 1]!).set! (at_ - 1) v
         at_ := at_ - 1
-      isAdmitted := isAdmitted.set! v 1
+      isAdmitted := isAdmitted.set! v true
   -- ---- every stake account's reward, and what its validator keeps of it
   let mut rows := ByteArray.emptyWithCapacity (56 * stakes.size)
   let mut stakeRewards : UInt64 := 0
@@ -472,26 +476,29 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   -- (each admitted validator's commission, as it stood an epoch or two ago, and its last entry of credits)
   let mut terms : Array UInt64 := Array.replicate (4 * validators.size) 0
   for v in admitted do
-    let a := validators[v]!
-    let earlier := commissionIn manifest ended a.key
-    let later := if earlier != 0xFFFFFFFFFFFFFFFF then earlier else commissionIn manifest epoch a.key
-    terms := terms.set! (4 * v) (if later != 0xFFFFFFFFFFFFFFFF then later else Wire.u16 a.data 132)
-    let credits := (Alpenglow.VoteState.parse a.data).credits
-    if credits.size >= 3 then
-      for i in [0:3] do
-        terms := terms.set! (4 * v + 1 + i) credits[credits.size - 3 + i]!
-  for k in [0:stakes.size] do
-    let v := validatorOf[k]!
-    let r := Epoch.reward stakes[k]! ended effectives[k]! (actives[k]! != 0) balances[k]! minimums[k]! (isAdmitted[v]! != 0)
-      terms[4 * v + 1]! terms[4 * v + 2]! terms[4 * v + 3]! before[v]! terms[4 * v]!
-    if r.due then
-      rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (stakeKeys.copySlice (32 * k) rows rows.size 32) r.staker) r.stake) r.credits
-      stakeRewards := stakeRewards + r.staker
-      kept := kept.set! v (kept[v]! + r.commission)
+    if v < validators.size then
+      let a := validators[v]!
+      let earlier := commissionIn manifest ended a.key
+      let later := if earlier != 0xFFFFFFFFFFFFFFFF then earlier else commissionIn manifest epoch a.key
+      terms := terms.set! (4 * v) (if later != 0xFFFFFFFFFFFFFFFF then later else Wire.u16 a.data 132)
+      let credits := (Alpenglow.VoteState.parse a.data).credits
+      if credits.size >= 3 then
+        for i in [0:3] do
+          terms := terms.set! (4 * v + 1 + i) credits[credits.size - 3 + i]!
+  for s in stakes do
+    let v := s.validator
+    if v < validators.size then
+      let r := Epoch.reward s.delegation ended s.effective s.active s.balance s.minimum isAdmitted[v]!
+        terms[4 * v + 1]! terms[4 * v + 2]! terms[4 * v + 3]! before[v]! terms[4 * v]!
+      if r.due then
+        rows := Wire.putU64 (Wire.putU64 (Wire.putU64 (s.key.copySlice 0 rows rows.size 32) r.staker) r.stake) r.credits
+        stakeRewards := stakeRewards + r.staker
+        kept := kept.set! v (kept[v]! + r.commission)
   -- ---- the accounts written: the admitted validators' stakes of the epoch that ended, on record
   let mut listing := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity (16 + 40 * admitted.size)) ended) admitted.size.toUInt64
   for v in admitted do
-    listing := Wire.putU64 (listing ++ validators[v]!.key) before[v]!
+    if v < validators.size then
+      listing := Wire.putU64 (listing ++ validators[v]!.key) before[v]!
   let mut writes : Array Sbpf.Account := Array.emptyWithCapacity (admitted.size + 16)
   writes := writes.push ⟨delegatedStakesAccount, Sbpf.systemProgram, machine.rentMinimum 80016, listing, false⟩
   -- each admitted validator pays its admission, which is burned, and collects its commission, unless it names
@@ -501,45 +508,48 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   ashes := { ashes with lamports := ashes.lamports + admission * admitted.size.toUInt64 }
   let mut paid : UInt64 := 0
   let mut burned : UInt64 := 0
-  let mut others : Array ByteArray := Array.emptyWithCapacity 8
-  let mut owed : Array UInt64 := Array.emptyWithCapacity 8
+  -- (the other addresses, and what is owed to each)
+  let mut owed : Array (ByteArray × UInt64) := Array.emptyWithCapacity 8
   for v in admitted do
-    let a := validators[v]!
-    let collector := a.data.extract 68 100
-    writes := writes.push { a with lamports := a.lamports - admission + (if collector == a.key then kept[v]! else 0) }
-    if collector == a.key then
-      paid := paid + kept[v]!
-    else if kept[v]! != 0 then
-      let at_ := keyIndex others collector
-      if at_ == Sbpf.notFound then
-        others := others.push collector
-        owed := owed.push kept[v]!
-      else
-        owed := owed.set! at_ (owed[at_]! + kept[v]!)
-  for c in [0:others.size] do
-    let mut at_ := Sbpf.notFound
+    if v < validators.size then
+      let a := validators[v]!
+      let collector := a.data.extract 68 100
+      writes := writes.push { a with lamports := a.lamports - admission + (if collector == a.key then kept[v]! else 0) }
+      if collector == a.key then
+        paid := paid + kept[v]!
+      else if kept[v]! != 0 then
+        let mut fresh := true
+        for j in [0:owed.size] do
+          if owed[j]!.1 == collector then
+            owed := owed.set! j (collector, owed[j]!.2 + kept[v]!)
+            fresh := false
+        if fresh then
+          owed := owed.push (collector, kept[v]!)
+  for entry in owed do
+    let (collector, due) := entry
+    let mut at_ := writes.size
     for w in [0:writes.size] do
-      if writes[w]!.key == others[c]! then
+      if writes[w]!.key == collector then
         at_ := w
-    let account ← if at_ != Sbpf.notFound then pure writes[at_]! else world.get others[c]!
-    if others[c]! == Bank.incinerator then
-      ashes := { ashes with lamports := ashes.lamports + owed[c]! }
-    else if account.owner != Sbpf.systemProgram || Bank.reserved others[c]!
-        || (account.lamports == 0 && owed[c]! < machine.rentMinimum account.data.size) then
-      burned := burned + owed[c]!
+    let account ← if at_ < writes.size then pure writes[at_]! else world.get collector
+    if collector == Bank.incinerator then
+      ashes := { ashes with lamports := ashes.lamports + due }
+    else if account.owner != Sbpf.systemProgram || Bank.reserved collector
+        || (account.lamports == 0 && due < machine.rentMinimum account.data.size) then
+      burned := burned + due
     else
-      paid := paid + owed[c]!
-      let richer := { account with lamports := account.lamports + owed[c]! }
-      writes := if at_ != Sbpf.notFound then writes.set! at_ richer else writes.push richer
+      paid := paid + due
+      let richer := { account with lamports := account.lamports + due }
+      writes := if at_ < writes.size then writes.set! at_ richer else writes.push richer
   let incinerated := ashes.lamports - (← world.get Bank.incinerator).lamports - admission * admitted.size.toUInt64
   writes := writes.push ashes
   -- the rewards about to be paid, on record: from which block on, over how many, and how much of the
   -- budget of the epoch that ended has gone out
+  -- (2048 rewards to a block, in one block at least and in no more than a tenth of the epoch's)
   let mut partitions := (rows.size / 56 + 2047) / 2048
   if partitions == 0 then
-    partitions := 1
-  if partitions > (manifest.slotsPerEpoch / 10).toNat then
-    partitions := (manifest.slotsPerEpoch / 10).toNat
+    partitions := partitions + 1
+  partitions := min partitions (manifest.slotsPerEpoch / 10).toNat
   let oldRewards ← world.get Sbpf.epochRewardsSysvar
   let oldBudget ← world.get voteRewardAccount
   let mut record := Wire.putU64 (Wire.putU64 (ByteArray.emptyWithCapacity 81) (height + 1)) partitions.toUInt64 ++ blockhash
@@ -554,27 +564,31 @@ def turn (world : World) (machine : Sbpf.Machine) (manifest : Snapshot.Manifest)
   -- (the two accounts made here hold what their size requires: the supply moves if that has changed)
   let oldListing ← world.get delegatedStakesAccount
   let supplyNow := supply + paid + incinerated + (machine.rentMinimum 80016 - oldListing.lamports) + (machine.rentMinimum state.size - oldBudget.lamports)
-  -- ---- the stake rewards, grouped by the block that pays each
+  -- ---- the stake rewards, grouped by the block that pays each (every reward falls to one of the blocks)
   let mut which : Array Nat := Array.emptyWithCapacity (rows.size / 56)
-  let mut starts : Array Nat := Array.replicate (partitions + 1) 0
+  let mut starts : Array UInt64 := Array.replicate (partitions + 1) 0
   for k in [0:rows.size / 56] do
     let p := (Epoch.partition blockhash (rows.extract (56 * k) (56 * k + 32)) partitions.toUInt64).toNat
     which := which.push p
-    starts := starts.set! (p + 1) (starts[p + 1]! + 1)
+    if p < partitions then
+      starts := starts.set! (p + 1) (starts[p + 1]! + 1)
   for p in [0:partitions] do
     starts := starts.set! (p + 1) (starts[p + 1]! + starts[p]!)
   let mut place := starts
   let mut grouped := Sbpf.zeros (ByteArray.emptyWithCapacity rows.size) rows.size
   for k in [0:which.size] do
-    grouped := rows.copySlice (56 * k) grouped (56 * place[which[k]!]!) 56
-    place := place.set! which[k]! (place[which[k]!]! + 1)
+    let p := which[k]!
+    if p < place.size then
+      grouped := rows.copySlice (56 * k) grouped (56 * place[p]!).toNat 56
+      place := place.set! p (place[p]! + 1)
   -- ---- the stakes of the epoch after this one: the admitted validators, with their stake in this one
   let mut voters : Array Snapshot.Voter := Array.emptyWithCapacity admitted.size
   let mut total : UInt64 := 0
   for v in admitted do
-    let a := validators[v]!
-    voters := voters.push ⟨a.key, a.data.extract 4 36, after[v]!, a.data.extract 145 193, a.data.extract 100 132, Wire.u16 a.data 132⟩
-    total := total + after[v]!
+    if v < validators.size then
+      let a := validators[v]!
+      voters := voters.push ⟨a.key, a.data.extract 4 36, after[v]!, a.data.extract 145 193, a.data.extract 100 132, Wire.u16 a.data 132⟩
+      total := total + after[v]!
   IO.println s!"epoch {epoch}: {stakes.size} stake accounts, {admitted.size} validators admitted; {Fmt.thousands (paid + incinerated + burned)} lamports of commission and {Fmt.thousands stakeRewards} of stake rewards, the latter to {rows.size / 56} accounts over {partitions} blocks; the epoch's budget is {Fmt.thousands budget}"
   return (writes, supplyNow, grouped, starts, ⟨epoch + 1, total, voters⟩)
 
@@ -584,15 +598,17 @@ back. Returns the accounts as it leaves them, among them the record of what has 
 closes; and the lamports created. -/
 def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : Nat) (ended : UInt64) (last : Bool)
     : IO (Array Sbpf.Account × UInt64) := do
-  let mut writes : Array Sbpf.Account := Array.emptyWithCapacity (to - from_ + 1)
+  -- (no further than the rows there are)
+  let stop := min to (rows.size / 56)
+  let mut writes : Array Sbpf.Account := Array.emptyWithCapacity (stop - from_ + 1)
   let mut created : UInt64 := 0
   let mut owed : UInt64 := 0
-  for k in [from_:to] do
+  for k in [from_:stop] do
     let a ← world.get (rows.extract (56 * k) (56 * k + 32))
     let reward := Wire.u64 rows (56 * k + 32)
     owed := owed + reward
-    -- (a stake account closed since the epoch ended has lost its reward)
-    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data then
+    -- (a stake account closed since the epoch ended has lost its reward; a delegated one is 200 bytes)
+    if a.owner == Bank.stakeProgram && a.lamports != 0 && Epoch.delegated a.data && a.data.size >= 196 then
       let minimum := machine.rentMinimum a.data.size
       let backed := if a.lamports + reward < minimum then 0 else a.lamports + reward - minimum
       let stake := if Wire.u64 rows (56 * k + 40) < backed then Wire.u64 rows (56 * k + 40) else backed
@@ -601,9 +617,10 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
         data := Sbpf.storeAt data 172 8 ended
       writes := writes.push { a with lamports := a.lamports + reward, data := data }
       created := created + reward
+  -- (the record: what has been paid at 72, and whether payments go on at 80)
   let record ← world.get Sbpf.epochRewardsSysvar
-  let mut data := Sbpf.storeAt record.data 72 8 (Wire.u64 record.data 72 + owed)
-  if last then
+  let mut data := if record.data.size >= 80 then Sbpf.storeAt record.data 72 8 (Wire.u64 record.data 72 + owed) else record.data
+  if last && data.size > 80 then
     data := data.set! 80 0
   return (writes.push { record with data := data }, created)
 
@@ -647,10 +664,10 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ slot : UInt64) (bankH
   return saved
 
 def main : IO Unit := do
-  let argc ← Sys.argc
+  let args ← RunProgram.args
   let mut stateDir := ""
   let mut blocksDir := ""
-  let mut count := 0
+  let mut count : UInt64 := 0
   let mut live := false
   let mut resume := false
   let mut until_ : UInt64 := 0
@@ -668,8 +685,8 @@ def main : IO Unit := do
   let mut cap : UInt64 := 0
   let mut traceSlot : UInt64 := 0
   let mut i := 2
-  while i < argc do
-    let a ← Sys.arg i
+  while i < args.size do
+    let a := args[i]!
     if a == "--lines" then
       lines := true
       i := i + 1
@@ -691,10 +708,11 @@ def main : IO Unit := do
     else if a == "--help" then
       IO.print usage
       return
-    else if i + 1 >= argc then
+    else if i + 1 >= args.size then
       fail s!"{a} needs a value\n{usage}"
+      return
     else
-      let v ← Sys.arg (i + 1)
+      let v := args[i + 1]!
       if a == "--state" then
         stateDir := v
       else if a == "--blocks" then
@@ -708,7 +726,7 @@ def main : IO Unit := do
       else if a == "--signatures" then
         checkers := (RunBlock.number v).toNat
       else if a == "--count" then
-        count := (RunBlock.number v).toNat
+        count := RunBlock.number v
       else if a == "--trace" then
         trace := (RunBlock.number v).toNat
       else if a == "--cap" then
@@ -769,6 +787,9 @@ def main : IO Unit := do
   Sys.close mfd
   if manifest.error != "" then
     fail s!"{stateDir}/manifest.bin: {manifest.error}"
+  if manifest.ltHash.size < 2048 then
+    fail s!"{stateDir}/manifest.bin records no lattice hash"
+    return
   -- ---- what the bank carries from block to block: as the snapshot left it, or with --live as an earlier
   -- run saved it (see `checkpoint`)
   let mut slot := manifest.slot
@@ -792,10 +813,10 @@ def main : IO Unit := do
   if resume && !resumed then
     fail s!"{stateDir}/live holds no saved state"
   -- (the log of changes: the one --live keeps, or a new one, over that one if resuming)
-  let mut logs : Array Accounts.Shard := Array.emptyWithCapacity 2
-  if !(live && resumed) then
-    logs := logs.push (← Accounts.Shard.create dir 0 seed)
-  if resumed then
+  let written ← if live && resumed then Accounts.Shard.reopen s!"{stateDir}/live" 0 seed (Wire.u64 saved 16) live
+    else Accounts.Shard.create dir 0 seed
+  let mut logs : Array Accounts.Shard := #[written]
+  if resumed && !live then
     logs := logs.push (← Accounts.Shard.reopen s!"{stateDir}/live" 0 seed (Wire.u64 saved 16) live)
   for log in logs do
     if log.failed then
@@ -816,7 +837,7 @@ def main : IO Unit := do
   -- that ended, while they are being paid (see `turn`)
   let mut stakeKeys := manifest.stakeKeys
   let mut owing := ByteArray.empty
-  let mut owingFrom : Array Nat := Array.emptyWithCapacity 0
+  let mut owingFrom : Array UInt64 := Array.emptyWithCapacity 0
   if resumed then
     stakeKeys := stakeKeys ++ (← Sys.readFile s!"{stateDir}/live/stake-keys.bin" 0x10000000)
     -- the stakes of epochs the snapshot did not know, and rewards still being paid
@@ -833,11 +854,11 @@ def main : IO Unit := do
     manifest := { manifest with epochStakes := known }
     leaderVotes := LeaderSchedule.table manifest 1
     leaderCollectors := LeaderSchedule.table manifest 2
-    if (← world.get Sbpf.epochRewardsSysvar).data[80]! == 1 then
+    if Wire.u8 (← world.get Sbpf.epochRewardsSysvar).data 80 == 1 then
       let file ← Sys.readFile s!"{stateDir}/live/rewards.bin" 0x10000000
       let shares := (Wire.u64 file 0).toNat
       for k in [0:shares] do
-        owingFrom := owingFrom.push (Wire.u64 file (8 + 8 * k)).toNat
+        owingFrom := owingFrom.push (Wire.u64 file (8 + 8 * k))
       owing := file.extract (8 + 8 * shares) file.size
   IO.println s!"state        slot {slot}, bank hash {Base58.encode bankHash}"
   -- ---- with --live: the processes that fetch missing blocks
@@ -868,13 +889,13 @@ def main : IO Unit := do
   let mut savedSlot := slot
   let mut savedAt ← Sys.nowMs
   let mut reported ← Sys.nowMs
-  let mut reportedAt := 0
+  let mut reportedAt : UInt64 := 0
   let mut waiting : Array Waiting := Array.emptyWithCapacity 256
-  let mut n := 0
+  let mut n : UInt64 := 0
   let mut rankedOrder : Array Snapshot.Voter := Array.emptyWithCapacity 0
   let mut rankedEpoch : UInt64 := 0
   let mut signers : Alpenglow.Signers := Alpenglow.signers 0 (Array.emptyWithCapacity 0)
-  let mut certified := 0
+  let mut certified : UInt64 := 0
   -- the id of the block last executed, once one has been
   let mut lastId := ByteArray.empty
   repeat
@@ -899,7 +920,7 @@ def main : IO Unit := do
         let (unproven, via, more) := next waiting slot lastId false
         if missing == 0 then
           missing := more
-        if via != Sbpf.notFound then
+        if via < waiting.size then
           let w := waiting[via]!
           signers := signersFor manifest signers w.final.finalSlot
           if Alpenglow.finalProven w.final signers w.version then
@@ -919,12 +940,9 @@ def main : IO Unit := do
         for s in [1:257] do
           let want := slot + s.toUInt64
           if (want == missing || (want + 16 <= tip && !(skipped waiting want))) && waitingAt waiting want == Sbpf.notFound
-              && now - asked[(want % 4096).toNat]! > (if want == missing then 8000 else 30000) then
+              && now - asked[(want % 4096).toNat]! > (if want == missing then 8000 else 30000) && askFetcher.size != 0 then
             asked := asked.set! (want % 4096).toNat now
             let _ ← Sys.writeFully askFetcher[(want % askFetcher.size.toUInt64).toNat]! (u64 want)
-      if chosen == Sbpf.notFound then
-        IO.sleep 20
-        continue
     else
       -- of the blocks saved for the slots after this one: the one built on it that leads to a block some
       -- footer calls final (a leader's blocks can be passed over by the next leader), or, where the saved
@@ -936,22 +954,29 @@ def main : IO Unit := do
             waiting := waiting.push w
       if waiting.size == 0 then
         fail s!"no block is saved for the slots after {slot}"
+        return
       let (found, _, _) := next waiting slot lastId false
       chosen := found
-      let mut first := 0
+      let mut first := waiting[0]!
       for k in [0:waiting.size] do
-        if waiting[k]!.slot < waiting[first]!.slot then
-          first := k
-        if found == Sbpf.notFound && waiting[k]!.parent == slot && (chosen == Sbpf.notFound || waiting[k]!.slot < waiting[chosen]!.slot) then
+        let w := waiting[k]!
+        if w.slot < first.slot then
+          first := w
+        if found == Sbpf.notFound && w.parent == slot && (chosen >= waiting.size || w.slot < waiting[chosen]!.slot) then
           chosen := k
-      if chosen == Sbpf.notFound then
-        fail s!"the block saved for slot {waiting[first]!.slot} is built on slot {waiting[first]!.parent}, and the state is that of slot {slot}"
+      if chosen >= waiting.size then
+        fail s!"the block saved for slot {first.slot} is built on slot {first.parent}, and the state is that of slot {slot}"
+        return
       -- (a block whose certificate does not hold is no block; checked with the signatures)
       let w := waiting[chosen]!
       if checkers != 0 && w.final.finalSlot != 0 then
         signers := signersFor manifest signers w.final.finalSlot
         if !(Alpenglow.finalProven w.final signers w.version) then
           fail s!"slot {w.slot}: its certificate that slot {w.final.finalSlot} is final does not hold"
+    -- (with --live, none can be executed yet: more blocks are waited for)
+    if chosen >= waiting.size then
+      IO.sleep 20
+      continue
     let parent := slot
     slot := waiting[chosen]!.slot
     lastId := waiting[chosen]!.id
@@ -999,15 +1024,15 @@ def main : IO Unit := do
       -- (kept in files too, for a run that goes on from a state saved after this)
       let mut shares := u64 starts.size.toUInt64
       for from_ in starts do
-        shares := shares ++ u64 from_.toUInt64
+        shares := shares ++ u64 from_
       if !(← Sys.writeFileAtomic s!"{dir}/stakes-{epoch + 1}.bin" (stakesBytes nextStakes)) || !(← Sys.writeFileAtomic s!"{dir}/rewards.bin" (shares ++ rows)) then
         fail s!"cannot write to {dir}"
     else if owing.size != 0 then
       -- the blocks after it each pay a share of the stake rewards
       let first := Wire.u64 (← world.get Sbpf.epochRewardsSysvar).data 0
-      if height >= first && (height - first).toNat + 1 < owingFrom.size then
-        let share := (height - first).toNat
-        let (writes, created) ← pay world machine owing owingFrom[share]! owingFrom[share + 1]! (epoch - 1) (share + 2 == owingFrom.size)
+      let share := (height - first).toNat
+      if height >= first && share < owingFrom.size && share + 1 < owingFrom.size then
+        let (writes, created) ← pay world machine owing owingFrom[share]!.toNat owingFrom[share + 1]!.toNat (epoch - 1) (share + 2 == owingFrom.size)
         opening := writes
         supply := supply + created
         if share + 2 == owingFrom.size then
@@ -1037,7 +1062,7 @@ def main : IO Unit := do
     let mut fees : UInt64 := 0
     -- of the fees: what was paid per signature (half of it is burned), the rest being priority fees
     let mut signatureFees : UInt64 := 0
-    let mut failedCount := 0
+    let mut failedCount : UInt64 := 0
     let mut units : UInt64 := 0
     for t in [0:block.transactions.size] do
       let tx := block.transactions[t]!
@@ -1103,7 +1128,7 @@ def main : IO Unit := do
       for k in [0:keys.size] do
         let was := accounts[named + k]!
         let found := Bank.find receipt.bank.accounts keys[k]!
-        let now := if found == Sbpf.notFound then absent keys[k]! else receipt.bank.accounts[found]!
+        let now := if found < receipt.bank.accounts.size then receipt.bank.accounts[found]! else absent keys[k]!
         if lines then
           balances := if k == 0 then toString now.lamports else s!"{balances},{now.lamports}"
         if !(same was now) then
@@ -1119,14 +1144,14 @@ def main : IO Unit := do
         usKeep := usKeep + (now - mark)
         mark := now
       if lines then
-        IO.println s!"tx {t} {Base58.encode tx.signatures[0]!} err={if receipt.error == "" then "-" else receipt.error} charged={receipt.charged} fee={receipt.fee} cu={receipt.units} bal={balances}"
+        IO.println s!"tx {t} {Base58.encode (if tx.signatures.size != 0 then tx.signatures[0]! else ByteArray.empty)} err={if receipt.error == "" then "-" else receipt.error} charged={receipt.charged} fee={receipt.fee} cu={receipt.units} bal={balances}"
         for line in receipt.logs do
           IO.println s!"log {t} {line}"
         -- token accounts among its accounts, and what they hold afterwards (the amount is 8 bytes at offset 64)
         let mut tokens := ""
         for k in [0:keys.size] do
           let found := Bank.find receipt.bank.accounts keys[k]!
-          if found != Sbpf.notFound then
+          if found < receipt.bank.accounts.size then
             let a := receipt.bank.accounts[found]!
             if a.data.size >= 165 && (a.owner == tokenProgram || a.owner == token2022Program) && a.data.size != 82 && Wire.u8 a.data 108 != 0 then
               tokens := tokens ++ s!" {k}:{Wire.u64 a.data 64}"
@@ -1165,8 +1190,8 @@ def main : IO Unit := do
           IO.println s!"    depth {f.depth} {Base58.encode f.program}:{refs} · {Hex.encode (f.data.extract 0 16)}"
         for k in [0:keys.size] do
           let found := Bank.find receipt.bank.accounts keys[k]!
-          IO.println s!"    account {k} {Base58.encode keys[k]!} {accounts[named + k]!.lamports} -> {if found == Sbpf.notFound then 0 else receipt.bank.accounts[found]!.lamports}"
-          if found != Sbpf.notFound && receipt.bank.accounts[found]!.data != accounts[named + k]!.data && receipt.bank.accounts[found]!.data.size <= 200 then
+          IO.println s!"    account {k} {Base58.encode keys[k]!} {accounts[named + k]!.lamports} -> {if found < receipt.bank.accounts.size then receipt.bank.accounts[found]!.lamports else 0}"
+          if found < receipt.bank.accounts.size && receipt.bank.accounts[found]!.data != accounts[named + k]!.data && receipt.bank.accounts[found]!.data.size <= 200 then
             IO.println s!"      data was {Hex.encode accounts[named + k]!.data}"
             IO.println s!"      data now {Hex.encode receipt.bank.accounts[found]!.data}"
         Sys.exit 0
@@ -1183,9 +1208,9 @@ def main : IO Unit := do
       fail s!"slot {slot}: {certs.error}"
     if certs.rewardSlot != 0 && certs.rewardSlot + 8 != slot then
       fail s!"slot {slot}: its footer rewards slot {certs.rewardSlot}, which is not eight slots back"
+    -- (the vote accounts it credits, and for each the account and its state as the footer leaves it)
     let mut voteKeys : Array ByteArray := Array.emptyWithCapacity 1024
-    let mut voteStates : Array Alpenglow.VoteState := Array.emptyWithCapacity 1024
-    let mut voteAccounts : Array Sbpf.Account := Array.emptyWithCapacity 1024
+    let mut votes : Array (Sbpf.Account × Alpenglow.VoteState) := Array.emptyWithCapacity 1024
     let mut leaderReward : UInt64 := 0
     let mut leaderCredited := "nobody"
     let genesis ← world.get genesisCertificate
@@ -1218,12 +1243,12 @@ def main : IO Unit := do
               let account ← world.get v.vote
               let parsed := Alpenglow.VoteState.parse account.data
               if account.owner == Bank.voteProgram && parsed.ok then
-                at_ := voteKeys.size
+                at_ := votes.size
                 voteKeys := voteKeys.push v.vote
-                voteStates := voteStates.push parsed
-                voteAccounts := voteAccounts.push account
-            if at_ != Sbpf.notFound then
-              let mut st := voteStates[at_]!
+                votes := votes.push (account, parsed)
+            if at_ < votes.size then
+              let (account, was) := votes[at_]!
+              let mut st := was
               if pass == 0 then
                 st := st.voted about nanos
                 let reward := Alpenglow.ratio possible v.stake perEpoch stakes.total
@@ -1232,7 +1257,7 @@ def main : IO Unit := do
                   st := st.credit migrationEpoch epoch (reward / 2)
               else
                 st := (st.rooted about).voted about nanos
-              voteStates := voteStates.set! at_ st
+              votes := votes.set! at_ (account, st)
     -- the leader is credited the other half of every reward
     if certs.rewardSlot != 0 && leaderReward != 0 then
       let leaderVote := LeaderSchedule.leaderAt leaderVotes slot
@@ -1241,17 +1266,18 @@ def main : IO Unit := do
         let account ← world.get leaderVote
         let parsed := Alpenglow.VoteState.parse account.data
         if account.owner == Bank.voteProgram && parsed.ok then
-          at_ := voteKeys.size
+          at_ := votes.size
           voteKeys := voteKeys.push leaderVote
-          voteStates := voteStates.push parsed
-          voteAccounts := voteAccounts.push account
-      if at_ != Sbpf.notFound then
-        voteStates := voteStates.set! at_ (voteStates[at_]!.credit migrationEpoch epoch leaderReward)
+          votes := votes.push (account, parsed)
+      if at_ < votes.size then
+        let (account, st) := votes[at_]!
+        votes := votes.set! at_ (account, st.credit migrationEpoch epoch leaderReward)
         leaderCredited := Base58.encode leaderVote
-    for k in [0:voteKeys.size] do
-      let data := voteStates[k]!.bytes
+    for vote in votes do
+      let (account, st) := vote
+      let data := st.bytes
       if data.size != 0 then
-        closing := closing.push { voteAccounts[k]! with data := data }
+        closing := closing.push { account with data := data }
     -- the block's hash joins the recent blockhashes
     let oldRecent ← world.get recentBlockhashesSysvar
     closing := closing.push { oldRecent with data := recentBlockhashesWith oldRecent.data block.blockhash 5000 }
@@ -1276,7 +1302,7 @@ def main : IO Unit := do
       let rentOk := after >= machine.rentMinimum collector.data.size
         || (collector.lamports != 0 && collector.lamports < machine.rentMinimum collector.data.size)
       if isVote || (collector.owner == Sbpf.systemProgram && !(Bank.reserved leader) && (leader == incinerator || rentOk)) then
-        if rewritten != Sbpf.notFound then
+        if rewritten < closing.size then
           closing := closing.set! rewritten { collector with lamports := after }
         else
           closing := closing.push { collector with lamports := after }
@@ -1320,10 +1346,11 @@ def main : IO Unit := do
     for k in [0:touched.size] do
       let was := touched[k]!
       let now := nows[k]!
-      let before := if touchedHashes[k]!.size == 2048 then touchedHashes[k]!
+      -- (each account touched has its hash beside it, and each that holds lamports its root)
+      let before := if k < touchedHashes.size && touchedHashes[k]!.size == 2048 then touchedHashes[k]!
         else LtHash.contribution was.lamports was.data was.executable was.owner was.key
       let mut after := ByteArray.empty
-      if now.lamports != 0 then
+      if now.lamports != 0 && hashed < roots.size then
         after := roots[hashed]!.bytesBy 2048 Fast.quick
         hashed := hashed + 1
       sumFile := LtHash.addToFile (LtHash.addToFile sumFile before true Fast.quick) after false Fast.quick
@@ -1352,7 +1379,7 @@ def main : IO Unit := do
     let took := (← Sys.nowMs) - started
     n := n + 1
     if !live || bankHash != block.bankHash then
-      IO.println s!"slot {slot}: {block.transactions.size} transactions ({failedCount} failed), {signatures} signatures, {Fmt.thousands units} compute units, {touched.size} accounts changed ({voteKeys.size} vote accounts by the footer), fees {fees} · {took} ms"
+      IO.println s!"slot {slot}: {block.transactions.size} transactions ({failedCount} failed), {signatures} signatures, {Fmt.thousands units} compute units, {touched.size} accounts changed ({votes.size} vote accounts by the footer), fees {fees} · {took} ms"
       if lines then
         IO.println s!"footer: final slot {certs.finalSlot} ({certs.finalBits.size} bitmaps), reward slot {certs.rewardSlot} ({certs.rewardBits.size} bitmaps), leader reward {leaderReward} to {leaderCredited}, migration epoch {migrationEpoch}"
       IO.println s!"  bank hash  {Base58.encode bankHash}"
@@ -1375,7 +1402,7 @@ def main : IO Unit := do
     else if world.full then
       world ← world.save slot
     if live && now - reported >= 5000 then
-      IO.println s!"slot {slot}: {n} blocks executed, every bank hash matching, {certified} certificates checked · {(now - reported) / (n - reportedAt).toUInt64} ms a block · {if tip > slot then tip - slot else 0} slots behind"
+      IO.println s!"slot {slot}: {n} blocks executed, every bank hash matching, {certified} certificates checked · {(now - reported) / (n - reportedAt)} ms a block · {if tip > slot then tip - slot else 0} slots behind"
       reported := now
       reportedAt := n
   if live then

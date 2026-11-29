@@ -126,8 +126,8 @@ structure Source where
   received : UInt64
   /-- bytes of the body that came with the headers -/
   early : ByteArray
-  failures : Nat
-  reconnects : Nat
+  failures : UInt64
+  reconnects : UInt64
   /-- after reconnecting to a server that starts the file over: bytes still to drop -/
   discard : UInt64
   error : String
@@ -217,8 +217,8 @@ def size (bytes : UInt64) : String :=
 -- -------------------------------------------------------------------- gossip
 
 /-- How many times `needle` occurs in `b`. -/
-def occurrences (b needle : ByteArray) : Nat := Id.run do
-  let mut n := 0
+def occurrences (b needle : ByteArray) : UInt64 := Id.run do
+  let mut n : UInt64 := 0
   let mut o := RunBlock.findAt b needle 0
   while o < b.size do
     n := n + 1
@@ -232,6 +232,13 @@ def nodeList (nodes : String) : IO ByteArray := do
     return ByteArray.empty
   RunBlock.httpGet ip port "/nodes.json"
 
+/-- A full snapshot announced in gossip: its name, by how many, and the RPC addresses of those that have one. -/
+structure Announced where
+  name : String
+  count : UInt64
+  sources : String
+  deriving Inhabited
+
 /-- `leansol snapshot --find`: which full snapshots validators announce, and who serves them. -/
 def find (nodes : String) : IO Unit := do
   let list ← nodeList nodes
@@ -239,10 +246,8 @@ def find (nodes : String) : IO Unit := do
     fail s!"no leansol node answers at {nodes} (start one, or name another with --nodes)"
   let tip := RunBlock.number (RunBlock.jsonField list "tipSlot" 0)
   -- every node is one line of the list
-  let mut names : Array String := #[]
-  let mut counts : Array Nat := #[]
-  let mut sources : Array String := #[]
-  let mut announcing := 0
+  let mut seen : Array Announced := #[]
+  let mut announcing : UInt64 := 0
   let key := "\"fullSnapshot\": \"".toUTF8
   let mut o := RunBlock.findAt list key 0
   while o < list.size do
@@ -254,43 +259,41 @@ def find (nodes : String) : IO Unit := do
     let rpcAt := RunBlock.findAt list "\"rpc\": \"".toUTF8 lineStart
     let rpc := if rpcAt < o then RunBlock.jsonField list "rpc" lineStart else ""
     announcing := announcing + 1
-    let mut found := names.size
-    for i in [0:names.size] do
-      if names[i]! == name then
+    let mut found := seen.size
+    for i in [0:seen.size] do
+      if seen[i]!.name == name then
         found := i
-    if found == names.size then
-      names := names.push name
-      counts := counts.push 1
-      sources := sources.push rpc
+    if found < seen.size then
+      let e := seen[found]!
+      seen := seen.set! found { e with count := e.count + 1, sources := if rpc == "" then e.sources else if e.sources == "" then rpc else e.sources ++ " " ++ rpc }
     else
-      counts := counts.set! found (counts[found]! + 1)
-      if rpc != "" then
-        sources := sources.set! found (if sources[found]! == "" then rpc else sources[found]! ++ " " ++ rpc)
+      seen := seen.push ⟨name, 1, rpc⟩
     o := RunBlock.findAt list key (o + key.size)
-  IO.println s!"{announcing} validators announce a full snapshot in gossip: {names.size} different ones. The chain is at slot {tip}."
+  IO.println s!"{announcing} validators announce a full snapshot in gossip: {seen.size} different ones. The chain is at slot {tip}."
   IO.println "Those that some validator offers over HTTP, newest first:\n"
   -- newest first, among those with a source
   let mut shown := 0
   let mut last : UInt64 := 0xFFFFFFFFFFFFFFFF
   while shown < 6 do
-    let mut best := names.size
+    let mut best := seen.size
     let mut bestSlot : UInt64 := 0
-    for i in [0:names.size] do
-      let (slot, _) := nameParts s!"snapshot-{names[i]!}.tar.zst"
-      if sources[i]! != "" && slot < last && slot >= bestSlot then
+    for i in [0:seen.size] do
+      let (slot, _) := nameParts s!"snapshot-{seen[i]!.name}.tar.zst"
+      if seen[i]!.sources != "" && slot < last && slot >= bestSlot then
         best := i
         bestSlot := slot
-    if best == names.size then
+    if best >= seen.size then
       break
+    let e := seen[best]!
     last := bestSlot
     shown := shown + 1
-    let (_, hash) := nameParts s!"snapshot-{names[best]!}.tar.zst"
-    IO.println s!"slot {bestSlot} ({Fmt.thousands (tip - bestSlot)} slots ago) · hash {hash} · announced by {counts[best]!} validators"
+    let (_, hash) := nameParts s!"snapshot-{e.name}.tar.zst"
+    IO.println s!"slot {bestSlot} ({Fmt.thousands (tip - bestSlot)} slots ago) · hash {hash} · announced by {e.count} validators"
     -- ask a few of its sources what they would send (the headers only)
     let mut asked := 0
     let mut serving := 0
-    let mut silent := 0
-    for source in RunProgram.split sources[best]! 32 do
+    let mut silent : UInt64 := 0
+    for source in RunProgram.split e.sources 32 do
       let (ip, port) := RunBlock.parseAddr source
       let mut note := ""
       if ip != 0 && Ip.isPublic ip && asked < 12 && serving < 2 then
@@ -299,7 +302,7 @@ def find (nodes : String) : IO Unit := do
         if r.fd != 0 then
           Sys.close r.fd
         if r.status == 303 || r.status == 302 || r.status == 301 || r.status == 307 then
-          if baseName r.location == s!"snapshot-{names[best]!}.tar.zst" then
+          if baseName r.location == s!"snapshot-{e.name}.tar.zst" then
             let file ← httpOpen "HEAD" ip port r.location 0 3000
             if file.fd != 0 then
               Sys.close file.fd
@@ -322,6 +325,10 @@ def find (nodes : String) : IO Unit := do
     IO.println "  (none: no validator announcing a full snapshot advertises an RPC port)"
 
 -- ------------------------------------------------------------------- workers
+
+/-- Where the data of an account `Snapshot.stored` has read ends (worked out in 64 bits: it is within
+the buffer it was read from). -/
+def dataEnd (a : Snapshot.Stored) : Nat := (a.data.toUInt64 + a.dataLen.toUInt64).toNat
 
 -- What each worker reports, in its own 4096 bytes of a shared page:
 --   +0 accounts received   +8 distinct addresses   +16 holding lamports   +24 older versions replaced
@@ -349,7 +356,7 @@ def worker (dir : String) (id : Nat) (seed fd page : UInt64) : IO Unit := do
       break
     let buf := if rest.size == 0 then chunk else rest ++ chunk
     let mut o := 0
-    repeat
+    while o < buf.size do
       -- each account arrives as the slot of its file, then the record as the file had it
       let a := Snapshot.stored buf (o + 8) buf.size
       if !a.ok then
@@ -395,7 +402,7 @@ def worker (dir : String) (id : Nat) (seed fd page : UInt64) : IO Unit := do
           sum := LtHash.mixStored sum buf a.lamports a.data a.dataLen a.executable a.owner a.pubkey false
         else
           closed := closed + 1
-      o := a.data + a.dataLen
+      o := dataEnd a
     rest := buf.extract o buf.size
     Mem.store64 page received
     Mem.store64 (page + 8) shard.used.toUInt64
@@ -448,8 +455,11 @@ def progress (tty : Bool) (line : String) : IO Unit := do
 
 -- ---------------------------------------------------------------------- main
 
+/-- The largest a file of the archive other than an account file can be. -/
+def smallFile : Nat := 0x100000000
+
 def main : IO Unit := do
-  let argc ← Sys.argc
+  let args ← RunProgram.args
   let mut file := ""
   let mut from_ := ""
   let mut url := ""
@@ -461,8 +471,8 @@ def main : IO Unit := do
   let mut nodes := "127.0.0.1:9184"
   let mut finding := false
   let mut i := 2
-  while i < argc do
-    let a ← Sys.arg i
+  while i < args.size do
+    let a := args[i]!
     if a == "--replace" then
       replace := true
       i := i + 1
@@ -475,10 +485,11 @@ def main : IO Unit := do
     else if a == "--help" || a == "-h" then
       IO.print usage
       return
-    else if i + 1 >= argc then
+    else if i + 1 >= args.size then
       fail s!"{a} needs a value\n{usage}"
+      return
     else
-      let v ← Sys.arg (i + 1)
+      let v := args[i + 1]!
       if a == "--file" then
         file := v
       else if a == "--from" then
@@ -503,6 +514,7 @@ def main : IO Unit := do
     fail s!"give one of --file, --from and --url\n{usage}"
   if workers == 0 || workers > 64 then
     fail "--workers must be between 1 and 64"
+    return
   -- ---- open the source
   let mut src : Source := ⟨false, 0, 0, 0, "", 0, 0, ByteArray.empty, 0, 0, 0, ""⟩
   let mut name := ""
@@ -607,9 +619,9 @@ def main : IO Unit := do
   let mut skip := 0
   let mut entryName := ""
   let mut entrySize := 0
-  let mut files := 0
+  let mut files : UInt64 := 0
   let mut routed : UInt64 := 0
-  let mut trailing := 0
+  let mut trailing : UInt64 := 0
   let mut manifest := Snapshot.Manifest.failed "the archive has no manifest"
   let mut version := ""
   let mut finished := false
@@ -634,7 +646,8 @@ def main : IO Unit := do
       buf := buf.extract o buf.size ++ out
     o := 0
     let mut waiting := false
-    while !waiting && !finished && error == "" do
+    -- (the place reached is in what has arrived, or no further past it than an account's padding)
+    while !waiting && !finished && error == "" && o <= buf.size + 8 do
       if mode == 0 then
         if o + 512 > buf.size then
           waiting := true
@@ -657,24 +670,25 @@ def main : IO Unit := do
               skip := Tar.padded h.size - h.size
               files := files + 1
             | none =>
-              if h.size > 0x100000000 then
+              if h.size > smallFile then
                 error := s!"{h.name} is too large to be what it should be"
               mode := 2
               entryName := h.name
               entrySize := h.size
       else if mode == 1 then
-        -- accounts, for as long as whole ones are here
-        let fileEnd := o + remaining
+        -- accounts, for as long as whole ones are here (of a file that ends far past what has arrived, it
+        -- matters only that it does)
+        let fileEnd := o + min remaining (buf.size + 8)
         let limit := if fileEnd < buf.size then fileEnd else buf.size
         let a := Snapshot.stored buf o limit
         if a.ok then
-          if !peek then
-            let w := Accounts.shardOf buf a.pubkey workers
+          let w := Accounts.shardOf buf a.pubkey workers
+          if !peek && w < outbox.size then
             let pending := outbox[w]!
             outbox := outbox.set! w ByteArray.empty
             let mut grown := Wire.putU64 pending slot
-            grown := buf.copySlice o grown grown.size (a.data + a.dataLen - o)
-            if grown.size >= 1048576 then
+            grown := buf.copySlice o grown grown.size (dataEnd a - o)
+            if grown.size >= 1048576 && w < pipes.size then
               if !(← Sys.writeFully pipes[w]! grown) then
                 pipeBroken := true
               grown := ByteArray.emptyWithCapacity 1200000
@@ -687,7 +701,7 @@ def main : IO Unit := do
           error := s!"an account in the file of slot {slot} is larger than any account can be"
         else if limit == fileEnd then
           -- what is left of the file is less than an account
-          trailing := trailing + remaining
+          trailing := trailing + remaining.toUInt64
           o := fileEnd
           remaining := 0
         else
@@ -695,11 +709,13 @@ def main : IO Unit := do
         if remaining == 0 && !waiting then
           mode := 3
       else if mode == 2 then
-        if o + Tar.padded entrySize > buf.size then
+        let length := min entrySize smallFile
+        let padded := Tar.padded length
+        if padded > buf.size - o then
           waiting := true
         else
-          let content := buf.extract o (o + entrySize)
-          o := o + Tar.padded entrySize
+          let content := buf.extract o (o + length)
+          o := o + padded
           mode := 0
           if entryName == "version" then
             version := String.fromUTF8! content
@@ -743,7 +759,7 @@ def main : IO Unit := do
         error := s!"a worker could not write to {dir} (is the disk full?)"
       let seconds := (now - started) / 1000 + 1
       let share := if src.total != 0 then s!" of {size src.total} ({src.received * 100 / src.total}%)" else ""
-      progress tty s!"read {size src.received}{share} · {size (src.received / seconds)}/s · unpacked {size d.total.toUInt64} · {Fmt.thousands routed} accounts from {Fmt.thousands files.toUInt64} files"
+      progress tty s!"read {size src.received}{share} · {size (src.received / seconds)}/s · unpacked {size d.total.toUInt64} · {Fmt.thousands routed} accounts from {Fmt.thousands files} files"
   if tty then
     let _ ← Sys.write 2 "\r".toUTF8
   if error == "" && src.error != "" then
@@ -752,8 +768,8 @@ def main : IO Unit := do
     error := "the archive ends early"
   -- ---- let the workers finish
   if !peek then
-    for w in [0:workers] do
-      if outbox[w]!.size != 0 && error == "" then
+    for w in [0:pipes.size] do
+      if w < outbox.size && outbox[w]!.size != 0 && error == "" then
         if !(← Sys.writeFully pipes[w]! outbox[w]!) then
           error := s!"a worker stopped early"
       Sys.close pipes[w]!
@@ -803,7 +819,7 @@ def main : IO Unit := do
     sum := LtHash.combine sum part false
   let finishedAt ← Sys.nowMs
   let checksum := Base58.encode (LtHash.checksum sum)
-  IO.println s!"accounts     {Fmt.thousands received} in {Fmt.thousands files.toUInt64} files · {Fmt.thousands distinct} addresses · {Fmt.thousands live} hold lamports, {Fmt.thousands closed} are closed"
+  IO.println s!"accounts     {Fmt.thousands received} in {Fmt.thousands files} files · {Fmt.thousands distinct} addresses · {Fmt.thousands live} hold lamports, {Fmt.thousands closed} are closed"
   IO.println s!"             {Fmt.thousands (replaced + late)} were older versions of an account that appears again, and were dropped"
   if trailing != 0 then
     IO.println s!"             {trailing} bytes at the ends of files were not accounts"
@@ -847,18 +863,18 @@ def main : IO Unit := do
 
 /-- `leansol account ADDRESS`: looks an account up in a store. -/
 def account : IO Unit := do
-  let argc ← Sys.argc
+  let args ← RunProgram.args
   let mut dir := "accounts"
   let mut address := ""
   let mut dataFile := ""
   let mut i := 2
-  while i < argc do
-    let a ← Sys.arg i
-    if a == "--accounts" && i + 1 < argc then
-      dir := ← Sys.arg (i + 1)
+  while i < args.size do
+    let a := args[i]!
+    if a == "--accounts" && i + 1 < args.size then
+      dir := args[i + 1]!
       i := i + 2
-    else if a == "--data" && i + 1 < argc then
-      dataFile := ← Sys.arg (i + 1)
+    else if a == "--data" && i + 1 < args.size then
+      dataFile := args[i + 1]!
       i := i + 2
     else
       address := a

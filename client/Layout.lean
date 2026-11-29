@@ -1,4 +1,5 @@
 import Ipc
+import Tally
 import Solana.Shred
 
 /-!
@@ -120,7 +121,7 @@ structure Config where
   /-- Entrypoint addresses, packed as `ip <<< 16 ||| port`. -/
   entrypoints : Array UInt64
   outsetUs : UInt64
-  fanout : Nat
+  fanout : UInt32
   cluster : String
   /-- Where the HTTP endpoint listens (packed address), or 0 when it is off. -/
   httpAddr : UInt64
@@ -157,6 +158,14 @@ structure Shared where
 
 def noFd : UInt64 := 0xFFFFFFFFFFFFFFFF
 
+/-- A tally's keys and counts, the most frequent first. -/
+def Tally.ranked (t : Tally) : Array (UInt64 × UInt64) := Id.run do
+  let mut out : Array (UInt64 × UInt64) := Array.emptyWithCapacity t.keys.size
+  for i in t.order do
+    if i < t.keys.size && i < t.counts.size then
+      out := out.push (t.keys[i]!, t.counts[i]!)
+  return out
+
 /-- Message tags: the sender's address in the low 48 bits, a kind above. -/
 def tagAddr (tag : UInt64) : UInt64 := tag &&& 0xFFFFFFFFFFFF
 
@@ -184,7 +193,7 @@ def routeShred (sh : Shared) (data : ByteArray) : IO Unit := do
   m.add M.shredBytes data.size.toUInt64
   let h := Shred.parse data
   let root := Shred.merkleRoot data h
-  if !h.ok || root.size != 32 then
+  if !h.ok || root.size != 32 || sh.toBlocks.size == 0 then
     m.add M.shredsBad 1
   else
     m.add (if h.isData then M.shredsData else M.shredsCode) 1

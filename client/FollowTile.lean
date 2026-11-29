@@ -25,7 +25,7 @@ structure Group where
   /-- the root its shreds lead to, once one has been checked against the leader's signature -/
   root : ByteArray
   code : Array ByteArray
-  codeCount : Nat
+  codeCount : UInt64
   rebuilt : Bool
   deriving Inhabited
 
@@ -33,8 +33,8 @@ structure Slot where
   slot : UInt64
   leader : ByteArray
   data : Array ByteArray
-  count : Nat
-  /-- index of the last data shred, or `Wire.bad` -/
+  count : UInt64
+  /-- index of the last data shred, or `Shred.maxData` (which is none) while unknown -/
   last : Nat
   groups : Array Group
   done : Bool
@@ -99,7 +99,7 @@ def emptyGroup : Group := ⟨ByteArray.empty, Array.replicate 32 ByteArray.empty
 and only that key's signature will do. -/
 def newSlot (schedule : ByteArray) (slot : UInt64) : Slot :=
   let leader := LeaderSchedule.leaderAt schedule slot
-  ⟨slot, leader, Array.replicate 1024 ByteArray.empty, 0, Wire.bad, Array.emptyWithCapacity 32, false, false, false, false, leader.size == 32⟩
+  ⟨slot, leader, Array.replicate 1024 ByteArray.empty, 0, Shred.maxData, Array.emptyWithCapacity 32, false, false, false, false, leader.size == 32⟩
 
 /-- The data shreds `[32 g, 32 g + 32)` of a slot. -/
 def groupData (s : Slot) (g : Nat) : Array ByteArray := Id.run do
@@ -123,12 +123,14 @@ def put (s : Slot) (index : Nat) (p : ByteArray) (flags : UInt64) : Slot := Id.r
 /-- Rebuilds, from coding shreds, whatever data shreds of group `g` are
 missing, if enough of the set is here. Returns the slot and how many shreds
 were rebuilt. -/
-def rebuild (s : Slot) (g : Nat) : Slot × Nat := Id.run do
+def rebuild (s : Slot) (g : Nat) : Slot × UInt64 := Id.run do
+  if g >= s.groups.size then
+    return (s, 0)
   let group := s.groups[g]!
   if group.rebuilt || group.codeCount == 0 then
     return (s, 0)
   let present := groupData s g
-  let mut have_ := 0
+  let mut have_ : UInt64 := 0
   for d in present do
     if d.size != 0 then
       have_ := have_ + 1
@@ -136,7 +138,7 @@ def rebuild (s : Slot) (g : Nat) : Slot × Nat := Id.run do
     return (s, 0)
   let mut out := { s with groups := s.groups.set! g { group with rebuilt := true } }
   let full := Shred.recoverSet present group.code
-  let mut rebuilt := 0
+  let mut rebuilt : UInt64 := 0
   if full.size == 32 then
     for i in [0:32] do
       if present[i]!.size == 0 then
@@ -147,10 +149,10 @@ def rebuild (s : Slot) (g : Nat) : Slot × Nat := Id.run do
   return (out, rebuilt)
 
 /-- `rebuild` for every group of a slot. Returns the slot, the shreds rebuilt and the sets they were in. -/
-def settle (s : Slot) : Slot × Nat × Nat := Id.run do
+def settle (s : Slot) : Slot × UInt64 × UInt64 := Id.run do
   let mut out := s
-  let mut shreds := 0
-  let mut sets := 0
+  let mut shreds : UInt64 := 0
+  let mut sets : UInt64 := 0
   for g in [0:s.groups.size] do
     let (next, n) := rebuild out g
     out := next
@@ -164,7 +166,8 @@ it. The block is checked on its own at once; its link to its parent is
 checked through the shared table, now if the parent has been verified
 already, or when the parent is (by whichever tile verifies it). -/
 def finish (m : Ipc.Metrics) (seenBase : UInt64) (spool : String) (s : Slot) (candidates : ByteArray) : IO Slot := do
-  if s.done || s.last == Wire.bad || s.count != s.last + 1 then
+  -- (the slot's last shred is here once its index is known)
+  if s.done || s.last >= s.data.size || s.count != (s.last + 1).toUInt64 then
     return s
   let mut shreds : Array ByteArray := Array.emptyWithCapacity (s.last + 1)
   for i in [0:s.last + 1] do
@@ -234,7 +237,10 @@ def followTile (sh : Shared) (cfg : Config) (which : Nat) : IO Unit := do
   Sys.setTimeout sock 20 20
   Sys.setRecvBuffer sock 4194304
   let mut snap ← Directory.read sh.directory
-  let mut turn := which
+  if which >= sh.toBlocks.size then
+    return
+  let ring := sh.toBlocks[which]!
+  let mut turn := which.toUInt64
   -- keys that led recently, newest first, then every key known from gossip
   let mut leaders := ByteArray.emptyWithCapacity (32 * 256)
   let mut known := ByteArray.empty
@@ -250,33 +256,32 @@ def followTile (sh : Shared) (cfg : Config) (which : Nat) : IO Unit := do
       -- blocks that are complete and waiting for their parent to be verified
       checkedWaiting := now
       -- A slot that is still not whole well after it ended: ask for what is missing, once.
-      let mut late := Wire.bad
+      let mut late := slots.size
       for i in [0:slots.size] do
         if !slots[i]!.done && !slots[i]!.asked && slots[i]!.slot + 8 <= newest then
           late := i
       -- (right after starting, gossip has named nobody to ask yet: the slot waits)
-      if late != Wire.bad && snap.count != 0 then
+      if late < slots.size && snap.count != 0 then
         let s := slots[late]!
         let mut peers : Array RunBlock.Peer := Array.emptyWithCapacity 16
-        let mut row := turn * 257
+        let mut at_ := turn * 257
         turn := turn + 1
         for _ in [0:snap.count] do
-          row := (row + 61) % (if snap.count == 0 then 1 else snap.count)
+          at_ := (at_ + 61) % snap.count.toUInt64
+          let row := at_.toNat
           let repair := snap.field row Nodes.fRepair
           if peers.size < 16 && repair != 0 && snap.field row Nodes.fShred == cfg.shredVersion then
             peers := peers.push ⟨snap.keys.extract (32 * row) (32 * row + 32), addrIp repair, addrPort repair, 0⟩
         let (got, _) ← RunBlock.fetchFrom sock cfg.seed cfg.pubkey peers s.slot 0 2500 s.data s.last
-        m.add M.blockRequests got.requests.toUInt64
+        m.add M.blockRequests got.requests
         let mut next := { s with asked := true }
-        if got.complete then
-          let mut data : Array ByteArray := Array.emptyWithCapacity (got.last + 1)
-          for i in [0:got.last + 1] do
-            data := data.push got.shreds[i]!
+        let data := got.block
+        if data.size != 0 then
           m.add M.slotsRepaired 1
-          next := { next with data := data, count := got.last + 1, last := got.last, unchecked := true, unknown := false }
+          next := { next with data := data, count := data.size.toUInt64, last := got.last, unchecked := true, unknown := false }
           next ← finish m sh.seenBase cfg.spool next (leaders ++ known)
         slots := slots.set! late next
-    match ← sh.toBlocks[which]!.recv 50 with
+    match ← ring.recv 50 with
     | none => pure ()
     | some msg =>
       -- a shred, then the Merkle root it leads to, as computed by the tile that received it
@@ -291,29 +296,25 @@ def followTile (sh : Shared) (cfg : Config) (which : Nat) : IO Unit := do
           for i in [0:slots.size] do
             if !slots[i]!.done && !slots[i]!.unknown then
               let (settled, shreds, sets) := settle slots[i]!
-              m.add M.shredsRecovered shreds.toUInt64
-              m.add M.setsRecovered sets.toUInt64
+              m.add M.shredsRecovered shreds
+              m.add M.setsRecovered sets
               slots := slots.set! i (← finish m sh.seenBase cfg.spool settled (leaders ++ known))
-        -- the slot's record
-        let mut at_ := Wire.bad
+        -- the slot's record: the one it has, or a new one
+        let mut at_ := slots.size
         for i in [0:slots.size] do
           if slots[i]!.slot == h.slot then
             at_ := i
-        if at_ == Wire.bad then
-          if slots.size >= 48 then
-            -- make room: drop the oldest
-            let mut oldest := 0
-            for i in [0:slots.size] do
-              if slots[i]!.slot < slots[oldest]!.slot then
-                oldest := i
-            if !slots[oldest]!.done then
-              m.add M.slotsIncomplete 1
-            slots := slots.set! oldest (newSlot cfg.schedule h.slot)
-            at_ := oldest
-          else
-            slots := slots.push (newSlot cfg.schedule h.slot)
-            at_ := slots.size - 1
-        let mut s := slots[at_]!
+        let mut s := if at_ < slots.size then slots[at_]! else newSlot cfg.schedule h.slot
+        if at_ >= slots.size && slots.size >= 48 then
+          -- make room: the new one takes the place of the oldest
+          at_ := 0
+          let mut least := slots[0]!.slot
+          for i in [0:slots.size] do
+            if slots[i]!.slot < least then
+              at_ := i
+              least := slots[i]!.slot
+          if at_ < slots.size && !slots[at_]!.done then
+            m.add M.slotsIncomplete 1
         let g := (h.fecSet / 32).toNat
         let mut repeated := false
         if g < s.groups.size then
@@ -335,7 +336,7 @@ def followTile (sh : Shared) (cfg : Config) (which : Nat) : IO Unit := do
             else
               let candidates := leaders ++ known
               let who := Block.signer candidates 0 (p.extract 0 64) root
-              accept := who != Wire.bad
+              accept := who < candidates.size
               if !accept then
                 s := { s with unknown := true }
               else
@@ -353,7 +354,7 @@ def followTile (sh : Shared) (cfg : Config) (which : Nat) : IO Unit := do
           if !accept then
             m.add M.shredsRejected 1
           else
-            let endKnown := s.last != Wire.bad
+            let endKnown := s.last < Shred.maxData
             if h.isData then
               s := put s h.index.toNat p h.flags
             else if h.parentOffset == 32 && h.flags == 32 && h.size < 32 then
@@ -366,13 +367,13 @@ def followTile (sh : Shared) (cfg : Config) (which : Nat) : IO Unit := do
               let (next, n) := rebuild s g
               s := next
               if n != 0 then
-                m.add M.shredsRecovered n.toUInt64
+                m.add M.shredsRecovered n
                 m.add M.setsRecovered 1
-            else if s.last != Wire.bad then
+            else if s.last < Shred.maxData then
               -- the slot's end has just become known: every set gets its chance
               let (next, shreds, sets) := settle s
               s := next
-              m.add M.shredsRecovered shreds.toUInt64
-              m.add M.setsRecovered sets.toUInt64
+              m.add M.shredsRecovered shreds
+              m.add M.setsRecovered sets
             s ← finish m sh.seenBase cfg.spool s (leaders ++ known)
-        slots := slots.set! at_ s
+        slots := if at_ < slots.size then slots.set! at_ s else slots.push s

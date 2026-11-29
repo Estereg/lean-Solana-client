@@ -10,8 +10,10 @@ sends whatever the gossip tile queues. Neither looks inside a packet.
 -/
 
 def netRx (sh : Shared) : IO Unit := do
-  let n := sh.toVerify.size
-  let mut next := 0
+  let n := sh.toVerify.size.toUInt64
+  if n == 0 then
+    return
+  let mut count : UInt64 := 0
   repeat
     let dg ← Sys.recvFrom sh.sock 1500
     if dg.data.size == 0 then
@@ -25,8 +27,8 @@ def netRx (sh : Shared) : IO Unit := do
     sh.metrics.add M.rxPackets 1
     sh.metrics.add M.rxBytes dg.data.size.toUInt64
     -- a full ring drops the packet (and counts it); gossip tolerates loss
-    let _ ← sh.toVerify[next]!.push (packAddr dg.ip dg.port) dg.data
-    next := (next + 1) % n
+    let _ ← sh.toVerify[(count % n).toNat]!.push (packAddr dg.ip dg.port) dg.data
+    count := count + 1
 
 def netTx (sh : Shared) : IO Unit := do
   repeat

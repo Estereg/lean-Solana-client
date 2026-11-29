@@ -18,10 +18,8 @@ def forward (ring : Ipc.Ring) (tag : UInt64) (data : ByteArray) : IO Unit := do
       return
     IO.sleep 1
 
-def verifyPacket (sh : Shared) (tile : Nat) (msg : Ipc.Msg) : IO Unit := do
+def verifyPacket (m : Ipc.Metrics) (out : Ipc.Ring) (tile : Nat) (msg : Ipc.Msg) : IO Unit := do
   let b := msg.data
-  let m := sh.metrics
-  let out := sh.toGossip[tile]!
   let kind := Wire.u32 b 0
   if kind == 4 then
     -- Ping { from, token, signature over the token }
@@ -39,8 +37,9 @@ def verifyPacket (sh : Shared) (tile : Nat) (msg : Ipc.Msg) : IO Unit := do
       return
     let mut o := 44
     for _ in [0:count.toNat] do
-      let info := Crds.scan b (o + 64)
-      if !(Wire.ok info.stop) then
+      let info := Crds.scan b (Wire.adv b o 64)
+      -- (a record cut short stops at `Wire.bad`; all of a whole one lies within the packet)
+      if o > b.size || info.origin > b.size || info.stop > b.size then
         m.add M.malformed 1
         break
       let t0 ← IO.monoNanosNow
@@ -62,8 +61,11 @@ def verifyPacket (sh : Shared) (tile : Nat) (msg : Ipc.Msg) : IO Unit := do
     m.add M.otherRx 1
 
 def verifyTile (sh : Shared) (tile : Nat) : IO Unit := do
+  if tile >= sh.toVerify.size || tile >= sh.toGossip.size then
+    return
   let ring := sh.toVerify[tile]!
+  let out := sh.toGossip[tile]!
   repeat
     match (← ring.recv 500) with
     | none => pure ()
-    | some msg => verifyPacket sh tile msg
+    | some msg => verifyPacket sh.metrics out tile msg
