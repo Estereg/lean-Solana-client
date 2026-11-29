@@ -37,9 +37,11 @@ def sbox : ByteArray := Id.run do
     table := table.set! p.toNat (x ^^^ 0x63)
   return table.set! 0 0x63
 
-/-- The eleven round keys of a 16-byte key, 176 bytes. -/
+/-- The eleven round keys of a 16-byte key, 176 bytes (none for a key too short). -/
 def roundKeys (key : ByteArray) : ByteArray := Id.run do
-  let mut w := key.extract 0 16
+  if key.size < 16 then
+    return ByteArray.empty
+  let mut w := key.copySlice 0 (Fast.zeroed 176 176) 0 16
   let mut constant : UInt8 := 1
   for i in [4:44] do
     let mut a := w[4 * i - 4]!
@@ -53,31 +55,34 @@ def roundKeys (key : ByteArray) : ByteArray := Id.run do
       c := sbox[d.toNat]!
       d := sbox[first.toNat]!
       constant := double constant
-    w := (((w.push (w[4 * i - 16]! ^^^ a)).push (w[4 * i - 15]! ^^^ b)).push (w[4 * i - 14]! ^^^ c)).push (w[4 * i - 13]! ^^^ d)
+    w := (((w.set! (4 * i) (w[4 * i - 16]! ^^^ a)).set! (4 * i + 1) (w[4 * i - 15]! ^^^ b)).set! (4 * i + 2) (w[4 * i - 14]! ^^^ c)).set! (4 * i + 3) (w[4 * i - 13]! ^^^ d)
   return w
 
-/-- One block encrypted: the 16 bytes at `from_` in `block`, under round keys `keys`. -/
+/-- One block encrypted: the 16 bytes at `from_` in `block`, under round keys `keys` (zeros if there is no
+such block, or not all the keys). -/
 def encrypt (keys block : ByteArray) (from_ : Nat) : ByteArray := Id.run do
-  let mut s := ByteArray.emptyWithCapacity 16
+  let mut s := Fast.zeroed 16 16
+  if keys.size < 176 || block.size < 16 || from_ > block.size - 16 then
+    return s
   for i in [0:16] do
-    s := s.push (block[from_ + i]! ^^^ keys[i]!)
+    s := s.set! i (block[from_ + i]! ^^^ keys[i]!)
   for round in [1:11] do
-    let mut t := ByteArray.emptyWithCapacity 16
+    let mut t := Fast.zeroed 16 16
     for column in [0:4] do
       -- substituted, with row r taken from r columns on
       let a := sbox[s[4 * column]!.toNat]!
       let b := sbox[s[(4 * column + 5) % 16]!.toNat]!
       let c := sbox[s[(4 * column + 10) % 16]!.toNat]!
       let d := sbox[s[(4 * column + 15) % 16]!.toNat]!
+      let o := 4 * column
       if round == 10 then
-        t := (((t.push a).push b).push c).push d
+        t := (((t.set! o a).set! (o + 1) b).set! (o + 2) c).set! (o + 3) d
       else
         -- each column mixed: every byte twice itself, thrice the next, and the other two
         let all := a ^^^ b ^^^ c ^^^ d
-        t := (((t.push (a ^^^ all ^^^ double (a ^^^ b))).push (b ^^^ all ^^^ double (b ^^^ c))).push (c ^^^ all ^^^ double (c ^^^ d))).push (d ^^^ all ^^^ double (d ^^^ a))
-    s := ByteArray.emptyWithCapacity 16
+        t := (((t.set! o (a ^^^ all ^^^ double (a ^^^ b))).set! (o + 1) (b ^^^ all ^^^ double (b ^^^ c))).set! (o + 2) (c ^^^ all ^^^ double (c ^^^ d))).set! (o + 3) (d ^^^ all ^^^ double (d ^^^ a))
     for i in [0:16] do
-      s := s.push (t[i]! ^^^ keys[16 * round + i]!)
+      s := s.set! i (t[i]! ^^^ keys[16 * round + i]!)
   return s
 
 -- ------------------------------------------------------------------- GCM
@@ -123,8 +128,11 @@ def digest (hh hl : UInt64) (extra sealed : ByteArray) : UInt64 × UInt64 := Id.
       yl := zl
   return times (yh ^^^ (8 * extra.size.toUInt64)) (yl ^^^ (8 * sealed.size.toUInt64)) hh hl
 
-/-- `data` combined with the encryptions of the counter blocks that follow `nonce ‖ 1`. -/
+/-- `data` combined with the encryptions of the counter blocks that follow `nonce ‖ 1` (none for a nonce
+too short). -/
 def stream (keys nonce data : ByteArray) : ByteArray := Id.run do
+  if nonce.size < 12 then
+    return ByteArray.empty
   let mut out := ByteArray.emptyWithCapacity (data.size + 16)
   let mut counter := Fast.push32 nonce 0
   for block in [0:(data.size + 15) / 16] do
@@ -136,8 +144,9 @@ def stream (keys nonce data : ByteArray) : ByteArray := Id.run do
         out := out.push (data[16 * block + i]! ^^^ pad[i]!)
   return out
 
-/-- The 16-byte tag over `extra` and the ciphertext `sealed`, for a 12-byte nonce. -/
+/-- The 16-byte tag over `extra` and the ciphertext `sealed`, for a 12-byte nonce (none for one too short). -/
 def tag (keys nonce extra sealed : ByteArray) : ByteArray :=
+  if nonce.size < 12 then ByteArray.empty else
   let h := encrypt keys (Fast.zeroed 16 16) 0
   let (yh, yl) := digest (be64 h 0) (be64 h 8) extra sealed
   let mask := encrypt keys ((Fast.push32 nonce 0).set! 15 1) 0

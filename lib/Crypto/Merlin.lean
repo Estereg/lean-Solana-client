@@ -17,16 +17,23 @@ namespace Merlin
 /-- Keccak's state as 25 words, where in its first 166 bytes the next byte goes, and one past where the operation under way began. -/
 structure Transcript where
   state : Array UInt64
-  pos : Nat
-  began : Nat
+  pos : UInt8
+  began : UInt8
 
-def rate : Nat := 166
+def rate : UInt8 := 166
 
-def mix (s : Array UInt64) (i : Nat) (b : UInt8) : Array UInt64 :=
-  s.set! (i / 8) (s[i / 8]! ^^^ (b.toUInt64 <<< (8 * (i % 8)).toUInt64))
+/-- The state with byte `i` changed by `b` (unchanged if it has no such byte). -/
+def mix (s : Array UInt64) (i : UInt8) (b : UInt8) : Array UInt64 :=
+  let w := (i / 8).toNat
+  if w < s.size then s.set! w (s[w]! ^^^ (b.toUInt64 <<< (8 * (i % 8)).toUInt64)) else s
+
+/-- Byte `i` of the state (zero if it has no such byte). -/
+def byteAt (s : Array UInt64) (i : UInt8) : UInt8 :=
+  let w := (i / 8).toNat
+  if w < s.size then (s[w]! >>> (8 * (i % 8)).toUInt64).toUInt8 else 0
 
 def Transcript.permute (t : Transcript) : Transcript :=
-  ⟨Keccak.permute (mix (mix (mix t.state t.pos t.began.toUInt8) (t.pos + 1) 4) (rate + 1) 0x80), 0, 0⟩
+  ⟨Keccak.permute (mix (mix (mix t.state t.pos t.began) (t.pos + 1) 4) (rate + 1) 0x80), 0, 0⟩
 
 def Transcript.absorb (t0 : Transcript) (data : ByteArray) : Transcript := Id.run do
   let mut t := t0
@@ -38,7 +45,7 @@ def Transcript.absorb (t0 : Transcript) (data : ByteArray) : Transcript := Id.ru
 
 /-- Starts an operation: 0x12 a label, 2 a message, 7 taking bytes out. -/
 def Transcript.operation (t : Transcript) (flags : UInt8) : Transcript :=
-  let u := (⟨t.state, t.pos, t.pos + 1⟩ : Transcript).absorb ((ByteArray.empty.push t.began.toUInt8).push flags)
+  let u := (⟨t.state, t.pos, t.pos + 1⟩ : Transcript).absorb ((ByteArray.empty.push t.began).push flags)
   if flags &&& 4 != 0 && u.pos != 0 then u.permute else u
 
 /-- Adds a message under a label. -/
@@ -53,7 +60,7 @@ def Transcript.challenge (t0 : Transcript) (label : String) (count : Nat) : Tran
   let mut t := ((t0.operation 0x12).absorb (Fast.push32 label.toUTF8 count.toUInt64)).operation 7
   let mut out := ByteArray.emptyWithCapacity count
   for _ in [0:count] do
-    let b := (t.state[t.pos / 8]! >>> (8 * (t.pos % 8)).toUInt64).toUInt8
+    let b := byteAt t.state t.pos
     out := out.push b
     t := ⟨mix t.state t.pos b, t.pos + 1, t.began⟩
     if t.pos == rate then
@@ -65,7 +72,7 @@ def Transcript.new (label : String) : Transcript := Id.run do
   let mut s : Array UInt64 := Array.replicate 25 0
   let head := (ByteArray.empty.push 1).push 168 ++ ((ByteArray.empty.push 1).push 0).push 1 ++ (ByteArray.empty.push 96) ++ "STROBEv1.0.2".toUTF8
   for i in [0:head.size] do
-    s := mix s i head[i]!
+    s := mix s i.toUInt8 head[i]!
   return (((⟨Keccak.permute s, 0, 0⟩ : Transcript).operation 0x12).absorb "Merlin v1.0".toUTF8).append "dom-sep" label.toUTF8
 
 end Merlin

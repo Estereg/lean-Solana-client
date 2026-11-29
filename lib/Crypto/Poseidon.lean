@@ -24,9 +24,6 @@ def modulus : Mont.Num := #[0xF0000001, 0x43E1F593, 0x79B97091, 0x2833E848, 0x81
 
 def field : Mont.Field := Mont.Field.make modulus
 
-/-- Partial rounds, for 1 to 12 inputs. -/
-def partialRounds : Array Nat := #[56, 57, 56, 60, 60, 63, 64, 63, 60, 66, 60, 65]
-
 /-- The designers' generator: an 80-bit shift register. Its seed says what
 the constants are for (a prime field, this exponent, 254 bits, the width,
 the round counts). Each output bit is kept or dropped according to the bit
@@ -37,20 +34,16 @@ structure Grain where
 
 def Grain.step (g : Grain) : UInt64 × Grain :=
   let b := g.bits
-  let i := g.at_
+  let i := g.at_ % 80
   let new := b[(i + 62) % 80]! ^^^ b[(i + 51) % 80]! ^^^ b[(i + 38) % 80]! ^^^ b[(i + 23) % 80]! ^^^ b[(i + 13) % 80]! ^^^ b[i]!
   (new, ⟨b.set! i new, (i + 1) % 80⟩)
 
 def Grain.start (width fullRounds partials : Nat) : Grain := Id.run do
-  let mut bits : Array UInt64 := Array.emptyWithCapacity 80
-  -- field kind (2 bits: 1), S-box kind (4 bits: 0), then four numbers, then thirty ones
-  let fields : Array Nat := #[1, 0, 254, width, fullRounds, partials]
-  let widths : Array Nat := #[2, 4, 12, 12, 10, 10]
-  for k in [0:6] do
-    for j in [0:widths[k]!] do
-      bits := bits.push ((fields[k]! >>> (widths[k]! - 1 - j)) % 2).toUInt64
-  for _ in [0:30] do
-    bits := bits.push 1
+  -- field kind (2 bits: 1), S-box kind (4 bits: 0), then four numbers (12, 12, 10 and 10 bits), then thirty ones
+  let seed := (1 <<< 48) ||| (254 <<< 32) ||| ((width % 4096) <<< 20) ||| ((fullRounds % 1024) <<< 10) ||| (partials % 1024)
+  let mut bits : Array UInt64 := Array.replicate 80 1
+  for i in [0:50] do
+    bits := bits.set! i ((seed >>> (49 - i)) % 2).toUInt64
   let mut g : Grain := ⟨bits, 0⟩
   for _ in [0:160] do
     let (_, next) := g.step
@@ -73,49 +66,54 @@ def Grain.number (g0 : Grain) : Mont.Num × Grain := Id.run do
       produced := produced + 1
   return (digits, g)
 
-/-- The constants for a state of `width` numbers: one per number per round, then the matrix, all in Montgomery form. -/
+/-- The constants for a state of `width` numbers, in Montgomery form: for each round one per number, and the
+matrix, by rows. -/
 structure Parameters where
-  width : Nat
   partials : Nat
-  constants : Array Mont.Num
-  matrix : Array Mont.Num
+  constants : Array (Array Mont.Num)
+  matrix : Array (Array Mont.Num)
 
-def parameters (width : Nat) : Parameters := Id.run do
-  let partials := partialRounds[width - 2]!
+def parameters (width partials : Nat) : Parameters := Id.run do
   let f := field
   let mut g := Grain.start width 8 partials
   -- round constants: numbers at or above the modulus are passed over
-  let mut constants : Array Mont.Num := Array.emptyWithCapacity ((8 + partials) * width)
-  while constants.size < (8 + partials) * width do
-    let (v, next) := g.number
-    g := next
-    if !(Mont.atLeast v modulus) then
-      constants := constants.push (f.enter v)
+  let mut constants : Array (Array Mont.Num) := Array.emptyWithCapacity (8 + partials)
+  for _ in [0:8 + partials] do
+    let mut round : Array Mont.Num := Array.emptyWithCapacity width
+    while round.size < width do
+      let (v, next) := g.number
+      g := next
+      if !(Mont.atLeast v modulus) then
+        round := round.push (f.enter v)
+    constants := constants.push round
   -- the matrix: 1 / (x_i + y_j) for numbers x and y drawn next (these are reduced, not passed over)
   let mut drawn : Array Mont.Num := Array.emptyWithCapacity (2 * width)
   for _ in [0:2 * width] do
     let (v, next) := g.number
     g := next
     drawn := drawn.push (f.enter (if Mont.atLeast v modulus then Mont.subRaw v modulus else v))
-  let mut matrix : Array Mont.Num := Array.emptyWithCapacity (width * width)
+  let mut matrix : Array (Array Mont.Num) := Array.emptyWithCapacity width
   for i in [0:width] do
+    let mut row : Array Mont.Num := Array.emptyWithCapacity width
     for j in [0:width] do
-      matrix := matrix.push (Mont.inv f (Mont.addMod modulus drawn[i]! drawn[width + j]!))
-  return ⟨width, partials, constants, matrix⟩
+      row := row.push (Mont.inv f (Mont.addMod modulus drawn[i]! drawn[width + j]!))
+    matrix := matrix.push row
+  return ⟨partials, constants, matrix⟩
 
 -- Generating a set of constants takes far longer than hashing with it, so each is made once, when first used.
-def parameters2 : Parameters := parameters 2
-def parameters3 : Parameters := parameters 3
-def parameters4 : Parameters := parameters 4
-def parameters5 : Parameters := parameters 5
-def parameters6 : Parameters := parameters 6
-def parameters7 : Parameters := parameters 7
-def parameters8 : Parameters := parameters 8
-def parameters9 : Parameters := parameters 9
-def parameters10 : Parameters := parameters 10
-def parameters11 : Parameters := parameters 11
-def parameters12 : Parameters := parameters 12
-def parameters13 : Parameters := parameters 13
+-- (With the number of partial rounds for each width.)
+def parameters2 : Parameters := parameters 2 56
+def parameters3 : Parameters := parameters 3 57
+def parameters4 : Parameters := parameters 4 56
+def parameters5 : Parameters := parameters 5 60
+def parameters6 : Parameters := parameters 6 60
+def parameters7 : Parameters := parameters 7 63
+def parameters8 : Parameters := parameters 8 64
+def parameters9 : Parameters := parameters 9 63
+def parameters10 : Parameters := parameters 10 60
+def parameters11 : Parameters := parameters 11 66
+def parameters12 : Parameters := parameters 12 60
+def parameters13 : Parameters := parameters 13 65
 
 /-- The constants for a state of 2 to 13 numbers. -/
 def parametersFor (width : Nat) : Parameters :=
@@ -128,21 +126,24 @@ def fifth (f : Mont.Field) (x : Mont.Num) : Mont.Num :=
   let x2 := Mont.mul f x x
   Mont.mul f (Mont.mul f x2 x2) x
 
+/-- Number `i` of `a`, zero past its end. -/
+def entry (a : Array Mont.Num) (i : Nat) : Mont.Num := if i < a.size then a[i]! else Mont.zero
+
 /-- The permutation, on a state in Montgomery form. -/
 def permute (p : Parameters) (state0 : Array Mont.Num) : Array Mont.Num := Id.run do
   let f := field
-  let t := p.width
   let mut state := state0
-  for round in [0:8 + p.partials] do
-    let mut next : Array Mont.Num := Array.emptyWithCapacity t
-    for i in [0:t] do
-      let v := Mont.addMod modulus state[i]! p.constants[round * t + i]!
+  for round in [0:p.constants.size] do
+    let constants := p.constants[round]!
+    let mut next : Array Mont.Num := Array.emptyWithCapacity constants.size
+    for i in [0:constants.size] do
+      let v := Mont.addMod modulus (entry state i) constants[i]!
       next := next.push (if round < 4 || round >= 4 + p.partials || i == 0 then fifth f v else v)
-    let mut mixed : Array Mont.Num := Array.emptyWithCapacity t
-    for i in [0:t] do
+    let mut mixed : Array Mont.Num := Array.emptyWithCapacity next.size
+    for row in p.matrix do
       let mut sum := Mont.zero
-      for j in [0:t] do
-        sum := Mont.addMod modulus sum (Mont.mul f p.matrix[i * t + j]! next[j]!)
+      for j in [0:row.size] do
+        sum := Mont.addMod modulus sum (Mont.mul f row[j]! (entry next j))
       mixed := mixed.push sum
     state := mixed
   return state
@@ -174,6 +175,8 @@ def hash (inputs : Array ByteArray) (bigEndian : Bool) : ByteArray := Id.run do
       return ByteArray.empty
     state := state.push (f.enter v)
   let out := permute (parametersFor (inputs.size + 1)) state
+  if out.size == 0 then
+    return ByteArray.empty
   return Mont.toBytes (f.leave out[0]!) bigEndian
 
 end Poseidon
