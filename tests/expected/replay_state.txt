@@ -1,0 +1,15 @@
+valid rewards: true
+partition count mismatch: true
+short row: true
+missing header: true
+first partition starts at zero: true
+partitions ordered: true
+all rows covered: true
+partitions within rows: true
+stakes round trip: true
+V2 bank layout: true
+V1 bank layout: true
+incomplete bank rejected: true
+partial blockhash rejected: true
+full recent hash queue: true
+oversized hash queue rejected: true

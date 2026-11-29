@@ -742,7 +742,7 @@ def Bank.process (bank : Bank) (tx : Tx.Transaction) (verify : Bool) : Receipt :
     let m := after.machine
     if h : which < m.programs.size then
       let p := m.programs[which]
-      if p.native == 0 && p.uses != Sbpf.settled then
+      if !m.interpret && p.native == 0 && p.uses != Sbpf.settled then
         after := { after with machine := { m with programs := m.programs.set which p.used } }
   -- for whoever is looking into a failure: how the machine stopped, in its own words
   let why := if error == "" then "" else s!"status {st.status}, r0 {st.r0}: {st.detail}"

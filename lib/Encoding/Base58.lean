@@ -33,6 +33,16 @@ def encode (data : ByteArray) : String := Id.run do
     out := out.push (alphabet[(digits[digits.size - 1 - i]'(by omega) % 58).toNat]'(by rw [alphabet_size]; exact UInt64.toNat_mod_lt _ (by decide)))
   return String.fromUTF8! out
 
+/-- The alphabet index of an ASCII byte, or 58 for an invalid byte. -/
+def value (c : UInt8) : UInt64 :=
+  if c >= 49 && c <= 57 then c.toUInt64 - 49
+  else if c >= 65 && c <= 72 then c.toUInt64 - 56
+  else if c >= 74 && c <= 78 then c.toUInt64 - 57
+  else if c >= 80 && c <= 90 then c.toUInt64 - 58
+  else if c >= 97 && c <= 107 then c.toUInt64 - 64
+  else if c >= 109 && c <= 122 then c.toUInt64 - 65
+  else 58
+
 /-- Decodes Base58 text. Returns an empty array if a character is not in the alphabet. -/
 def decode (text : String) : ByteArray := Id.run do
   let chars := text.toUTF8
@@ -44,10 +54,7 @@ def decode (text : String) : ByteArray := Id.run do
   -- repeated multiply-by-58-and-add over little-endian bytes
   let mut bytes : Array UInt64 := Array.emptyWithCapacity 40
   for c in chars do
-    let mut carry : UInt64 := 58
-    for h : k in [0:58] do
-      if alphabet[k]'(by rw [alphabet_size]; exact h.upper) == c then
-        carry := k.toUInt64
+    let mut carry := value c
     if carry == 58 then
       return ByteArray.empty
     let mut bs : Vector UInt64 bytes.size := ⟨bytes, rfl⟩

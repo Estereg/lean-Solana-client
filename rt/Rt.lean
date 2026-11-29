@@ -80,6 +80,10 @@ def heapCur : UInt64 := 0x20000008
 def heapEnd : UInt64 := 0x20000010
 def scratch : UInt64 := 0x20000040
 def memoTable : UInt64 := 0x20000018
+def codeBytes : UInt64 := 0x20000020
+def codeLimit : UInt64 := 0x20000028
+def codeLimitSet : UInt64 := 0x20000030
+def defaultCodeBudget : UInt64 := 0x40000000
 def freeLists : UInt64 := 0x20000100
 def chunkSize : UInt64 := 0x400000
 def bigThreshold : UInt64 := 0x100000
@@ -550,18 +554,38 @@ def memoPut (key value : UInt64) : IO UInt64 := do
   Mem.store64 (slot + 32) value
   return value
 
-/-- `Fast.codeLoad`: a copy of an array's bytes in memory that may be executed (and no longer written);
-its address, or 0 if the system will not give such memory. -/
+/-- Executable mappings held by this process, including mappings inherited across a fork. -/
+def codeMemory : IO UInt64 := Mem.load64 codeBytes
+
+/-- Set the process-local executable mapping budget. Zero disables further translations. -/
+def setCodeBudget (bytes : UInt64) : IO Unit := do
+  Mem.store64 codeLimit bytes
+  Mem.store64 codeLimitSet 1
+
+/-- `Fast.codeLoad`: copy code into memory, make it executable (and no longer writable), and count
+    the entire mapping against a process-local budget. On refusal the caller uses the interpreter. -/
 def codeLoad (code : UInt64) : IO UInt64 := do
   let size ← Mem.load64 (code + 8)
+  let configured ← Mem.load64 codeLimitSet
+  let limit ← if configured == 0 then pure defaultCodeBudget else Mem.load64 codeLimit
+  let used ← codeMemory
+  if size == 0 || size > errorFloor || used > limit then
+    return 0
   let len := (size + 4095) &&& errorFloor
+  if len > limit - used then
+    return 0
   let p ← Sys.syscall 9 0 len 3 0x22 0xFFFFFFFFFFFFFFFF 0
-  if size == 0 || p >= errorFloor then
+  if p >= errorFloor then
+    return 0
+  if p == 0 then
+    let _ ← Sys.syscall 11 p len 0 0 0 0
     return 0
   Mem.copy p (code + 24) size
   let r ← Sys.syscall 10 p len 5 0 0 0
   if r != 0 then
+    let _ ← Sys.syscall 11 p len 0 0 0 0
     return 0
+  Mem.store64 codeBytes (used + len)
   return p
 
 /-- `Fast.run`: calls the code at `addr` with the addresses of the contents of `cpu` (64-bit words),
