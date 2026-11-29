@@ -14,48 +14,18 @@ word. Nothing needs to be secret: every input is public.
 
 namespace Secp256k1
 
-abbrev Num := Array UInt64
-
-def ofDigits (digits : Array UInt64) : Num := digits
+abbrev Num := Mont.Num
 
 /-- The field's modulus `p`. -/
 def p : Num := #[0xFFFFFC2F, 0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF]
 /-- The number of points `n`. -/
 def n : Num := #[0xD0364141, 0xBFD25E8C, 0xAF48A03B, 0xBAAEDCE6, 0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF]
 
-def zero : Num := Array.replicate 8 0
-def one : Num := #[1, 0, 0, 0, 0, 0, 0, 0]
-
-def isZero (a : Num) : Bool := Id.run do
-  for d in a do
-    if d != 0 then
-      return false
-  return true
-
-def same (a b : Num) : Bool := Id.run do
-  for i in [0:8] do
-    if a[i]! != b[i]! then
-      return false
-  return true
-
-/-- `a ≥ b`, both of the same length. -/
-def atLeast (a b : Num) : Bool := Id.run do
-  let mut i := a.size
-  while i > 0 do
-    i := i - 1
-    if a[i]! != b[i]! then
-      return a[i]! > b[i]!
-  return true
-
-/-- `a − b` for `a ≥ b`, both of 8 digits. -/
-def subRaw (a b : Num) : Num := Id.run do
-  let mut out : Num := Array.emptyWithCapacity 8
-  let mut borrow : UInt64 := 0
-  for i in [0:8] do
-    let d := a[i]! + 0x100000000 - b[i]! - borrow
-    out := out.push (d &&& 0xFFFFFFFF)
-    borrow := if d < 0x100000000 then 1 else 0
-  return out
+def zero : Num := Mont.zero
+def isZero (a : Num) : Bool := Mont.isZero a
+def same (a b : Num) : Bool := Mont.same a b
+/-- `a ≥ b`. -/
+def atLeast (a b : Num) : Bool := Mont.atLeast a b
 
 -- Arithmetic modulo `p` (coordinates) and modulo `n` (scalars) is Montgomery's: see `Crypto.Mont`.
 def fp : Mont.Field := Mont.Field.make p
@@ -121,18 +91,15 @@ def add (a b : Point) : Point :=
 /-- `j·a + k·b` in one pass over the bits of both numbers, four at a time: the sixteen sums
 `u·a + v·b` for `u`, `v` from 0 to 3 are made first. -/
 def combine (j : Num) (a : Point) (k : Num) (b : Point) : Point := Id.run do
+  if j.size < 8 || k.size < 8 then
+    return infinity
   -- table[4·u + v] = u·a + v·b
   let a2 := double a
   let a3 := add a2 a
   let b2 := double b
   let b3 := add b2 b
-  let mut table : Array Point := Array.emptyWithCapacity 16
-  for u in [0:4] do
-    let au := if u == 0 then infinity else if u == 1 then a else if u == 2 then a2 else a3
-    table := table.push au
-    table := table.push (add au b)
-    table := table.push (add au b2)
-    table := table.push (add au b3)
+  let table : Array Point := #[infinity, b, b2, b3, a, add a b, add a b2, add a b3,
+    a2, add a2 b, add a2 b2, add a2 b3, a3, add a3 b, add a3 b2, add a3 b3]
   let mut result := infinity
   let mut i := 128
   while i > 0 do
@@ -145,23 +112,7 @@ def combine (j : Num) (a : Point) (k : Num) (b : Point) : Point := Id.run do
   return result
 
 /-- Thirty-two big-endian bytes at `o` as a number. -/
-def ofBytes (b : ByteArray) (o : Nat) : Num := Id.run do
-  let mut out : Num := Array.emptyWithCapacity 8
-  for i in [0:8] do
-    let at_ := o + 28 - 4 * i
-    out := out.push ((b[at_]!.toUInt64 <<< 24) ||| (b[at_ + 1]!.toUInt64 <<< 16) ||| (b[at_ + 2]!.toUInt64 <<< 8) ||| b[at_ + 3]!.toUInt64)
-  return out
-
-def toBytes (a : Num) (out0 : ByteArray) : ByteArray := Id.run do
-  let mut out := out0
-  let mut i := 8
-  while i > 0 do
-    i := i - 1
-    out := out.push (a[i]! >>> 24).toUInt8
-    out := out.push (a[i]! >>> 16).toUInt8
-    out := out.push (a[i]! >>> 8).toUInt8
-    out := out.push a[i]!.toUInt8
-  return out
+def ofBytes (b : ByteArray) (o : Nat) : Num := Mont.ofBytes b o true
 
 /-- The public key (64 bytes: x then y) whose signature `(r, s)` over the
 32-byte `hash` this is, given which of the candidate points to take
@@ -169,8 +120,8 @@ def toBytes (a : Num) (out0 : ByteArray) : ByteArray := Id.run do
 def recover (hash : ByteArray) (recovery : Nat) (signature : ByteArray) : ByteArray := Id.run do
   if hash.size != 32 || signature.size != 64 || recovery > 3 then
     return ByteArray.empty
-  let r := ofBytes signature 0
-  let s := ofBytes signature 32
+  let r := Mont.ofBytes signature 0 true
+  let s := Mont.ofBytes signature 32 true
   if isZero r || isZero s || atLeast r n || atLeast s n then
     return ByteArray.empty
   -- the point R: its x is r (or r + n), its y the square root with the parity asked for
@@ -193,11 +144,11 @@ def recover (hash : ByteArray) (recovery : Nat) (signature : ByteArray) : ByteAr
   let mut y := Mont.pow fp rhs exponent
   if !(same (fmul y y) rhs) then
     return ByteArray.empty
-  if ((fp.leave y)[0]! &&& 1 == 1) != (recovery % 2 == 1) then
+  if Mont.bit (fp.leave y) 0 != (recovery % 2 == 1) then
     y := fsub zero y
   -- the key is (s·R − z·G) / r: the two products are made together
-  let h := ofBytes hash 0
-  let z := if atLeast h n then subRaw h n else h
+  let h := Mont.ofBytes hash 0 true
+  let z := if atLeast h n then Mont.subRaw h n else h
   let rInverse := Mont.inv fq (fq.enter r)
   let u1 := Mont.subMod n zero (fq.leave (Mont.mul fq (fq.enter z) rInverse))
   let u2 := fq.leave (Mont.mul fq (fq.enter s) rInverse)
@@ -207,6 +158,6 @@ def recover (hash : ByteArray) (recovery : Nat) (signature : ByteArray) : ByteAr
   -- back from Jacobian coordinates
   let zInverse := Mont.inv fp q.z
   let zz := fmul zInverse zInverse
-  return toBytes (fp.leave (fmul q.y (fmul zz zInverse))) (toBytes (fp.leave (fmul q.x zz)) (ByteArray.emptyWithCapacity 64))
+  return Mont.toBytes (fp.leave (fmul q.x zz)) true ++ Mont.toBytes (fp.leave (fmul q.y (fmul zz zInverse))) true
 
 end Secp256k1

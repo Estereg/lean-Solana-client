@@ -128,7 +128,7 @@ def g1Scale (k : Mont.Num) (a : G1) : G1 := Id.run do
   while i > 0 do
     i := i - 1
     result := g1Double result
-    if (k[i / 32]! >>> (i % 32).toUInt64) &&& 1 == 1 then
+    if Mont.bit k i then
       result := g1Add result a
   return result
 
@@ -310,18 +310,19 @@ def g2ToBytes (a : G2) (big : Bool) : ByteArray :=
 
 -- ---------------------------------- twelve numbers: polynomials in w, with w¹² = 18·w⁶ − 82
 
+/-- Twelve coefficients, of 1 to w¹¹. An operation that reads them by their place first asks that all
+twelve are there (they always are): then no read can fall outside. -/
 abbrev Fq12 := Array Fq
 
-def one12 : Fq12 := Id.run do
-  let mut a : Fq12 := Array.replicate 12 Mont.zero
-  a := a.set! 0 one
-  return a
+def one12 : Fq12 := #[one, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero]
 
 def eighteen : Fq := small 18
 def eightyTwo : Fq := small 82
 def nine : Fq := small 9
 
 def mul12 (x y : Fq12) : Fq12 := Id.run do
+  if x.size < 12 || y.size < 12 then
+    return one12
   let mut c : Array Fq := Array.replicate 23 Mont.zero
   for i in [0:12] do
     if !(Mont.isZero x[i]!) then
@@ -342,7 +343,7 @@ def mul12 (x y : Fq12) : Fq12 := Id.run do
   return out
 
 def isOne12 (x : Fq12) : Bool := Id.run do
-  if !(Mont.same x[0]! one) then
+  if x.size < 12 || !(Mont.same x[0]! one) then
     return false
   for i in [1:12] do
     if !(Mont.isZero x[i]!) then
@@ -351,8 +352,10 @@ def isOne12 (x : Fq12) : Bool := Id.run do
 
 /-- Adds `z·wᵏ` to `x`, for a pair `z = a + b·u`: since `u = w⁶ − 9`, that is `(a − 9b)·wᵏ + b·wᵏ⁺⁶`. -/
 def addAt (x : Fq12) (k : Nat) (z : Fq2) : Fq12 :=
-  let x1 := x.set! k (fadd x[k]! (fsub z.a (fmul nine z.b)))
-  x1.set! (k + 6) (fadd x1[k + 6]! z.b)
+  if x.size < k + 7 then x
+  else
+    let x1 := x.set! k (fadd x[k]! (fsub z.a (fmul nine z.b)))
+    x1.set! (k + 6) (fadd x1[k + 6]! z.b)
 
 /-- The line through two points of the twist (the tangent, if they are the same), evaluated at a point of
 the curve `(px, py)`, as a number of the twelve-fold field. A point of the twist `(x, y)` stands for
@@ -448,22 +451,28 @@ def powersOf (s : Fq12) : Array Fq12 := Id.run do
 /-- The image of `x` under the symmetry that sends `w` to `s`, given the powers of `s`. -/
 def mapBy (powers : Array Fq12) (x : Fq12) : Fq12 := Id.run do
   let mut out : Fq12 := Array.replicate 12 Mont.zero
+  if powers.size < 12 || x.size < 12 then
+    return out
   for i in [0:12] do
     let c := x[i]!
-    if !(Mont.isZero c) then
-      let column := powers[i]!
+    let column := powers[i]!
+    if !(Mont.isZero c) && column.size >= 12 then
       for j in [0:12] do
         if !(Mont.isZero column[j]!) then
           out := out.set! j (fadd out[j]! (fmul c column[j]!))
   return out
 
 /-- Where `w` goes when everything is raised to the power p, p² and p³ (as the powers of its image). -/
-def frobenius1 : Array Fq12 := powersOf (pow12 ((Array.replicate 12 Mont.zero).set! 1 one) p)
-def frobenius2 : Array Fq12 := powersOf (mapBy frobenius1 frobenius1[1]!)
-def frobenius3 : Array Fq12 := powersOf (mapBy frobenius1 frobenius2[1]!)
+def wToP : Fq12 := pow12 ((Array.replicate 12 Mont.zero).set! 1 one) p
+def frobenius1 : Array Fq12 := powersOf wToP
+def wToP2 : Fq12 := mapBy frobenius1 wToP
+def frobenius2 : Array Fq12 := powersOf wToP2
+def frobenius3 : Array Fq12 := powersOf (mapBy frobenius1 wToP2)
 
 /-- Raising to the power p⁶ sends `w` to `−w`: the odd coefficients change sign. -/
 def conj12 (x : Fq12) : Fq12 := Id.run do
+  if x.size < 12 then
+    return one12
   let mut out : Fq12 := Array.emptyWithCapacity 12
   for i in [0:12] do
     out := out.push (if i % 2 == 1 then fneg x[i]! else x[i]!)
@@ -471,6 +480,8 @@ def conj12 (x : Fq12) : Fq12 := Id.run do
 
 /-- `x` times `w`. -/
 def timesW (x : Fq12) : Fq12 := Id.run do
+  if x.size < 12 then
+    return one12
   let top := x[11]!
   let mut out : Fq12 := Array.emptyWithCapacity 12
   out := out.push (fneg (fmul top eightyTwo))
@@ -481,6 +492,8 @@ def timesW (x : Fq12) : Fq12 := Id.run do
 /-- 1/x, by solving `x·y = 1` for the twelve coefficients of `y` (twelve equations, by elimination).
 All zeros for `x = 0`. -/
 def inv12 (x : Fq12) : Fq12 := Id.run do
+  if x.size != 12 then
+    return one12
   -- 12 rows of 13 numbers: row i holds coefficient i of x, x·w, ..., x·w¹¹, and then of 1
   let mut m : Array Fq := Array.replicate 156 Mont.zero
   let mut column := x
@@ -493,7 +506,7 @@ def inv12 (x : Fq12) : Fq12 := Id.run do
     let mut pivot := c
     while pivot < 12 && Mont.isZero m[13 * pivot + c]! do
       pivot := pivot + 1
-    if pivot == 12 then
+    if pivot >= 12 then
       return Array.replicate 12 Mont.zero
     if pivot != c then
       for k in [0:13] do
@@ -577,6 +590,8 @@ point `ts[k]` and `others[k]` (the tangent, with `tangent`), and moves each runn
 line. The slopes need a division each; they are all had from one (`invertAll`). Returns nothing new
 if some line is vertical, which the caller then does the slow way. -/
 def stepAll (f : Fq12) (ts others : Array G2) (pxs pys : Array Fq) (tangent : Bool) : Fq12 × Array G2 := Id.run do
+  if others.size < ts.size || pxs.size < ts.size || pys.size < ts.size then
+    return (f, Array.emptyWithCapacity 0)
   let mut bottoms : Array Fq2 := Array.emptyWithCapacity ts.size
   for k in [0:ts.size] do
     bottoms := bottoms.push (if tangent then Fq2.add ts[k]!.y ts[k]!.y else Fq2.sub others[k]!.x ts[k]!.x)
@@ -600,6 +615,8 @@ def stepAll (f : Fq12) (ts others : Array G2) (pxs pys : Array Fq) (tangent : Bo
 
 /-- The loops of all the pairs, run together: `f` is squared once per step for all of them. -/
 def millerAll (qs : Array G2) (pxs pys : Array Fq) : Fq12 := Id.run do
+  if pxs.size < qs.size || pys.size < qs.size then
+    return one12
   let count : UInt64 := 0x9D797039BE763BA8
   let mut f := one12
   let mut ts := qs
@@ -727,14 +744,16 @@ def convert (op : Nat) (input : ByteArray) : ByteArray := Id.run do
     return zeroBytes (if pack then part else 2 * part)
   -- the flags sit in the top bits of the last number read: `y` going in whole, `x` going in short
   let flagAt := if pack then part else 0
-  let flags := input[flagAt]! >>> 6
+  let flags := Fast.byte input flagAt >>> 6
   if flags == 3 then
     return ByteArray.empty
-  let mut numbers : Array Fq := Array.emptyWithCapacity 4
-  for i in [0:input.size / 32] do
-    match fieldOf input (32 * i) (32 * i == flagAt) with
-    | none => return ByteArray.empty
-    | some v => numbers := numbers.push v
+  -- (the input holds at most four)
+  let mut numbers : Array Fq := Array.replicate 4 Mont.zero
+  for i in [0:4] do
+    if 32 * i < input.size then
+      match fieldOf input (32 * i) (32 * i == flagAt) with
+      | none => return ByteArray.empty
+      | some v => numbers := numbers.set! i v
   if pack then
     if flags == 1 then
       return (zeroBytes part).set! 0 0x40
