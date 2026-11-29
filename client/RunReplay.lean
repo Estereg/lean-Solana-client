@@ -751,8 +751,6 @@ def pay (world : World) (machine : Sbpf.Machine) (rows : ByteArray) (from_ to : 
     data := data.set 80 0 h.right
   return (writes.push { record with data := data }, created)
 
-def bankMagic : ByteArray := "LSBANK01".toUTF8
-
 /-- The chain as of one block: what the bank carries from block to block, the accounts aside. Executing a
 block (`step`) makes a new one from its parent's and changes nothing else, so that the chain of a block
 not yet final can be dropped. Its accounts are those of the final world, under what each block since the
@@ -794,7 +792,7 @@ def epochOf (m : Snapshot.Manifest) (slot : UInt64) : UInt64 :=
 /-- Saves the state as of the final chain `c` for a later run to go on from: the changed accounts to the
 log, then `bank.bin` beside it (a tag, the slot, the length of the log, the bank hash, the blockhash, the
 lattice hash, the supply, the block height, the recent blockhashes), which is what makes the log's new end
-count; before it `stake-keys.bin`, the stake accounts met since the snapshot. (An epoch's turn leaves two
+count; before it a slot-specific file of the stake accounts met since the snapshot. (An epoch's turn leaves two
 more files there: the stakes it worked out, and the rewards being paid.) The blocks executed since `from_`
 are no longer needed. This survives the process being killed at any moment. -/
 def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain) : IO World := do
@@ -805,10 +803,8 @@ def checkpoint (w : World) (dir blocksDir : String) (from_ : UInt64) (c : Chain)
     let log := saved.overlays[0]'(by omega)
     if log.failed || !(← Sys.sync log.fd) then
       fail s!"cannot sync the account log in {dir}"
-    if !(← Sys.writeFileDurable s!"{dir}/stake-keys.bin" dir saved.stakeKeys) then
-      fail s!"cannot save stake keys in {dir}"
-    let bank := bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ c.recent
-    if !(← Sys.writeFileDurable s!"{dir}/bank.bin" dir bank) then
+    let bank := ReplayState.bankMagic ++ u64 c.slot ++ u64 log.flushed ++ c.bankHash ++ c.latest ++ LtHash.bytes c.sum ++ u64 c.supply ++ u64 c.height ++ c.recent
+    if !(← ReplayState.writeCheckpoint dir bank saved.stakeKeys) then
       fail s!"cannot save the state in {dir}"
   let mut s := from_ + 1
   while s <= c.slot do
@@ -1460,10 +1456,18 @@ def main : IO Unit := do
         recent := recent ++ manifest.queue.extract (56 * k) (56 * k + 32)
   let dir := s!"{stateDir}/{if live then "live" else "replay"}"
   Sys.mkdir dir
-  let saved ← Sys.readFile s!"{stateDir}/live/bank.bin" 16384
-  let resumed := (live || resume) && saved.size >= 2152 && saved.extract 0 8 == bankMagic
+  let savedRead ← if live || resume then ReplayState.read s!"{stateDir}/live/bank.bin" 16384 else pure ⟨ByteArray.empty, false, true⟩
+  if !savedRead.ok && !savedRead.missing then
+    fail s!"cannot read {stateDir}/live/bank.bin"
+  let saved := savedRead.data
+  let resumed := savedRead.ok
   if resume && !resumed then
     fail s!"{stateDir}/live holds no saved state"
+  if resumed && (!ReplayState.validBank saved || Wire.u64 saved 8 < manifest.slot) then
+    fail s!"invalid saved bank in {stateDir}/live"
+  let savedKeys ← if resumed then ReplayState.restoreKeys s!"{stateDir}/live" saved else pure ⟨ByteArray.empty, true, false⟩
+  if !savedKeys.ok then
+    fail s!"cannot restore stake keys in {stateDir}/live"
   -- (the log of changes: the one --live keeps, or a new one, over that one if resuming)
   let written ← if live && resumed then Accounts.Shard.reopen s!"{stateDir}/live" 0 seed (Wire.u64 saved 16) live
     else Accounts.Shard.create dir 0 seed
@@ -1481,13 +1485,11 @@ def main : IO Unit := do
     supply := Wire.u64 saved 2136
     height := Wire.u64 saved 2144
     recent := saved.extract 2152 saved.size
-  let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, ByteArray.empty⟩
+  let mut world : World := ⟨shards, logs, Held.empty heldSlots, Array.emptyWithCapacity 0, Held.empty 1024, savedKeys.data⟩
   -- the stake rewards of the epoch that ended, while they are being paid (see `turn`)
   let mut owing := ByteArray.empty
   let mut owingFrom : Array UInt64 := Array.emptyWithCapacity 0
   if resumed then
-    let keys ← Sys.readFile s!"{stateDir}/live/stake-keys.bin" 0x10000000
-    world := { world with stakeKeys := keys }
     -- the stakes of epochs the snapshot did not know, and rewards still being paid
     let savedEpoch := epochOf manifest slot
     let (known, why) ← ReplayState.restoreStakes s!"{stateDir}/live" manifest.epochStakes (savedEpoch + 1)

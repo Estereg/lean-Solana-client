@@ -178,3 +178,50 @@ def main : IO Unit := do
   let legacy ← ReplayState.restoreRewards meta 14 1
   let ambiguous ← ReplayState.restoreRewards meta 9 1
   IO.println s!"legacy rewards: {legacy.error == ""}, ambiguous legacy refused {ambiguous.error != ""}"
+  -- Bank checkpoints select their own stake-key generation, even if a later write was interrupted.
+  let banks := s!"{dir}/banks"
+  Sys.mkdir banks
+  Sys.unlink s!"{banks}/bank.bin"
+  Sys.unlink s!"{banks}/stake-keys.bin"
+  for slot in [10:14] do
+    Sys.unlink (ReplayState.keysPath banks slot.toUInt64)
+  let mut suffix := ByteArray.emptyWithCapacity 2136
+  for _ in [0:2136] do
+    suffix := suffix.push 0
+  let bank1 := Wire.putU64 ReplayState.legacyBankMagic 10 ++ suffix
+  let bank2 := Wire.putU64 ReplayState.bankMagic 10 ++ suffix
+  let bank3 := Wire.putU64 ReplayState.bankMagic 11 ++ suffix
+  let oldKeys := address 1
+  let newKeys := address 2 ++ address 3
+  let legacyWritten ← Sys.writeFileDurable s!"{banks}/bank.bin" banks bank1
+  let keysWritten ← Sys.writeFileDurable s!"{banks}/stake-keys.bin" banks oldKeys
+  let legacyKeys ← ReplayState.restoreKeys banks bank1
+  IO.println s!"legacy bank and keys: {legacyWritten && keysWritten && legacyKeys.ok && legacyKeys.data == oldKeys}"
+  let migrated ← ReplayState.writeCheckpoint banks bank2 oldKeys
+  let saved2 ← ReplayState.read s!"{banks}/bank.bin" 16384
+  let keys2 ← ReplayState.restoreKeys banks saved2.data
+  IO.println s!"V1 to V2 migration: {migrated && saved2.ok && saved2.data == bank2 && keys2.ok && keys2.data == oldKeys}"
+  let interrupted ← Sys.writeFileDurable (ReplayState.keysPath banks 11) banks newKeys
+  let oldBank ← ReplayState.read s!"{banks}/bank.bin" 16384
+  let oldRestored ← ReplayState.restoreKeys banks oldBank.data
+  IO.println s!"unpublished keys ignored: {interrupted && oldRestored.ok && oldRestored.data == oldKeys}"
+  let same ← ReplayState.writeCheckpoint banks bank2 oldKeys
+  let changed ← ReplayState.writeCheckpoint banks bank2 newKeys
+  IO.println s!"same-slot checkpoint: {same}, changed keys refused {!changed}"
+  let advanced ← ReplayState.writeCheckpoint banks bank3 newKeys
+  let saved3 ← ReplayState.read s!"{banks}/bank.bin" 16384
+  let keys3 ← ReplayState.restoreKeys banks saved3.data
+  let removed ← ReplayState.read (ReplayState.keysPath banks 10) 128
+  IO.println s!"new bank committed: {advanced && saved3.ok && saved3.data == bank3 && keys3.ok && keys3.data == newKeys}, old generation removed {removed.missing}"
+  let backwards ← ReplayState.writeCheckpoint banks bank2 oldKeys
+  IO.println s!"older bank refused: {!backwards}"
+  let emptyBank := Wire.putU64 ReplayState.bankMagic 12 ++ suffix
+  let emptyWritten ← ReplayState.writeCheckpoint banks emptyBank ByteArray.empty
+  let emptyKeys ← ReplayState.restoreKeys banks emptyBank
+  IO.println s!"empty stake keys accepted: {emptyWritten && emptyKeys.ok && emptyKeys.data.size == 0}"
+  Sys.unlink (ReplayState.keysPath banks 12)
+  let gone ← ReplayState.restoreKeys banks emptyBank
+  IO.println s!"missing stake keys refused: {!gone.ok}"
+  let _ ← Sys.writeFileDurable (ReplayState.keysPath banks 12) banks (ByteArray.empty.push 1)
+  let malformed ← ReplayState.restoreKeys banks emptyBank
+  IO.println s!"partial stake key refused: {!malformed.ok}"
