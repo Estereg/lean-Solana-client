@@ -1,0 +1,37 @@
+name: microbenchmarks
+
+on:
+  pull_request:
+    paths:
+      - 'benchmarks/**'
+      - 'bootstrap/**'
+      - 'leanc/**'
+      - 'rt/**'
+      - 'lib/**'
+      - '.github/workflows/microbenchmarks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Compare deterministic native workloads
+        run: |
+          python3 candidate/benchmarks/run.py --baseline baseline --runs 7 > benchmark.json
+          cat benchmark.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-microbenchmarks
+          path: benchmark.json
+          if-no-files-found: error
